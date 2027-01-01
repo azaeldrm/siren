@@ -6,31 +6,36 @@
 
 | Crate | Role | Internal dependencies | `unsafe` policy |
 |---|---|---|---|
-| `crates/siren-core` | Errors, cancellation, WAV I/O, JSON, safetensors, GGUF reader | none | `// SAFETY:` required |
+| `crates/siren-core` | Errors, cancellation, model packages, text normalization, sentences, phonemes, WAV, JSON, safetensors and GGUF readers | none | `// SAFETY:` required |
 | `crates/siren-cpu` | Thread pool, kernels, conv, LSTM, ops, STFT | `siren-core` | `// SAFETY:` required |
-| `crates/siren-engine` | Family-agnostic engine loop, traits, yield, fallback (scaffold) | none | `#![forbid(unsafe_code)]` |
-| `crates/siren-families` | Compiled-in, feature-gated TTS families (`kokoro`; placeholder features `phonon`, `soprano`) | `siren-core`, `siren-cpu` (via `kokoro` feature) | `#![forbid(unsafe_code)]` |
-| `crates/siren-vulkan` | Optional Vulkan GPU backend skeleton (`libvulkan.so` loaded dynamically, never packaged) | none | `// SAFETY:` required |
-| `crates/siren-hexagon` | Optional Hexagon NPU host backend skeleton (`libcdsprpc.so` loaded dynamically, never packaged) | none | `// SAFETY:` required |
-| `crates/siren-abi` | Public C ABI (`libsiren.{so,a}` matching `include/siren.h`) and `siren-cli` binary | `siren-core`, `siren-cpu`, `siren-families` | `// SAFETY:` required |
+| `crates/siren-vulkan` | Vulkan GPU backend (`libvulkan.so` loaded dynamically, never packaged) | `siren-core` | `// SAFETY:` required |
+| `crates/siren-hexagon` | Hexagon NPU host backend (`libcdsprpc.so` loaded dynamically, never packaged) | `siren-core` | `// SAFETY:` required |
+| `crates/siren-families` | Compiled-in, feature-gated voice families (`kokoro`, `phonon`, `soprano`) | `siren-core`, and optionally `siren-cpu`, `siren-vulkan`, `siren-hexagon` | `#![forbid(unsafe_code)]` |
+| `crates/siren-engine` | Family-agnostic engine: routes, fallback, yielding, job lifecycle | `siren-core`, `siren-families`, `siren-vulkan`, `siren-hexagon` | `#![forbid(unsafe_code)]` |
+| `crates/siren-abi` | Public C ABI (`libsiren.{so,a}` matching `include/siren.h`), JNI, and the `siren-cli` binary | all of the above | `// SAFETY:` required |
 
 Non-Rust directories:
 
 - `include/siren.h`: public C ABI header.
+- `android-core/`, `android-models/`: the two Android libraries.
+- `apps/`: internal test and benchmark apps, not part of a release.
+- `shaders/`: Vulkan compute shaders.
 - `dsp/`: clean-room zero-SDK Hexagon v75 FastRPC DSP library (`libsiren-htp-v75.so`).
 - `models/`: catalog (`models/catalog.json`), per-model manifests, and conversion scripts.
 - `third_party/pins.json`: single home for pinned source/toolchain/linter archives and checksums.
 - `scripts/`: build, test, linter setup, and modular repository policy checks (`scripts/policy/`).
 
 ```text
-siren-abi (C ABI + siren-cli)
-   ├── siren-families (feature-gated per family; no cross-family deps)
-   │      ├── siren-cpu
-   │      └── siren-core
-   ├── siren-cpu ──► siren-core
-   └── siren-core
-
-Standalone scaffolds: siren-engine, siren-vulkan, siren-hexagon
+Android app
+   ├── android-models (optional downloader, the only part that uses the network)
+   └── android-core (Kotlin API)
+          └── siren-abi (C ABI, JNI, siren-cli)
+                 └── siren-engine (routes, fallback, yielding)
+                        ├── siren-families (one module per family; no cross-family deps)
+                        │      ├── siren-cpu
+                        │      ├── siren-vulkan
+                        │      └── siren-hexagon ──► dsp/ (runs on the NPU)
+                        └── siren-core (used by every crate)
 ```
 
 ### Boundaries
@@ -42,14 +47,12 @@ Standalone scaffolds: siren-engine, siren-vulkan, siren-hexagon
 
 ## One speech request, start to finish
 
-### CLI path (implemented today)
-
-1. `crates/siren-abi/src/bin/siren_cli.rs` parses flags (`--model` / `--model-dir`, `--phonemes` / `--phonemes-file`, `--voice`, `--speed`, `--threads`, `--seed`, `--out`).
-2. `CliModel::load` in `crates/siren-families/src/lib.rs` reads either a model folder's `siren.json` (validating that the relative model path stays inside the folder after canonicalization) or a standalone `.gguf` file via `siren-core::gguf::GgufFile`.
-3. It detects the family from metadata (`siren.family` or `general.architecture`) and dispatches to the compiled-in family loader (`kokoro::KokoroModel::load_from_gguf`).
-4. `siren_cli` creates a `siren_cpu::CpuPool` (1..=8 worker threads) and calls `CliModel::synthesize_phonemes`.
-5. Inside `crates/siren-families/src/kokoro/`, synthesis runs its stages in order (`bert` -> `text_cnn` -> `prosody` -> `f0n` -> `har` -> `decoder` -> `istft`), returning float audio, sample rate, unknown-symbol count, and per-stage timings.
-6. `siren_cli` converts samples with `siren_core::wav::float_to_pcm16`, writes the WAV with `write_pcm16_wav_file`, and prints timing counts only (never spoken text or phonemes).
+1. The caller (the Kotlin `Siren` class, a C program or `siren-cli`) loads a model folder. `siren-core` checks its `siren.json`, and `siren-engine` picks the route: the fixed one, or the first of NPU, GPU and CPU that works.
+2. `speak` hands the text to the engine, which runs one job at a time on the route's worker thread.
+3. The family splits the text into sentences, then turns each into spoken words and into the model's own units (phonemes or text tokens).
+4. The family runs its model on the chosen backend and returns audio piece by piece. Kokoro runs `bert` -> `text_cnn` -> `prosody` -> `f0n` -> `har` -> `decoder` -> `istft`; Phonon and Soprano generate step by step.
+5. The engine passes each piece to the caller with the sentence's position in the original text. Between pieces it handles cancelling, yielding, and falling back or returning to the NPU.
+6. The result holds counts and timings only, never text or phonemes.
 
 ### C ABI path
 

@@ -73,6 +73,7 @@ Files copied or adapted into `siren` retain their original licence notices.
 | `dsp/include/string.h` | Copied from Roar `dsp/include/string.h` | MIT |
 | `dsp/include/sys/types.h` | Adapted from Roar `dsp/include/sys/types.h` | MIT |
 | `scripts/policy/`, `.editorconfig`, `.ignore`, `ruff.toml`, `scripts/setup-linters.sh` | Adapted from Aegon and Roar conventions (same author) | MIT |
+| `docs/assets/siren-logo-*.svg` | siren logo; the face is traced from a photograph of the Wedgwood "Medallion with Arethusa", Art Institute of Chicago (CC0) | CC0 source |
 | `shaders/vk_gemm_f32.comp` | Adapted from Aegon `shaders/vk_vis_gemm_f32.comp` | MIT |
 | `shaders/vk_gemm_f16.comp` | Adapted from Aegon `shaders/vk_vis_gemm_f16.comp` | MIT |
 | `shaders/vk_bidir_attn.comp` | Adapted from Aegon `shaders/vk_vis_attn_f16.comp` | MIT |
