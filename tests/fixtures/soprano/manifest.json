@@ -1,0 +1,257 @@
+{
+  "schema_version": 1,
+  "model": {
+    "filename": "Soprano-1.1-80M-Q8_0.gguf",
+    "size": 84921216,
+    "sha256": "749b45e4cfecdde096d15def0ad9311453dcaff2ad44685278281e1d0d48bb2a"
+  },
+  "decoder": {
+    "filename": "mmproj-Soprano-1.1-80M-F16.gguf",
+    "size": 60821216,
+    "sha256": "6ffe378cf5a89512bcd78d87f1b0bbcc95f76afdddaab44896bc11f144c08286"
+  },
+  "tokenizer_case_count": 403,
+  "vocab_size": 8192,
+  "special_tokens": {
+    "[UNK]": 0,
+    "[TEXT]": 1,
+    "[START]": 2,
+    "[STOP]": 3
+  },
+  "settings": {
+    "sample_rate": 32000,
+    "n_embd": 512,
+    "backbone_layers": 17,
+    "backbone_heads": 4,
+    "backbone_kv_heads": 1,
+    "backbone_head_dim": 128,
+    "backbone_ffn_dim": 2304,
+    "backbone_rms_eps": 1e-06,
+    "backbone_rope_theta": 10000.0,
+    "backbone_ctx_length": 1024,
+    "decoder_dim": 768,
+    "decoder_ffn_dim": 2304,
+    "decoder_blocks": 8,
+    "decoder_norm_eps": 1e-06,
+    "decoder_upscale": 4,
+    "decoder_chunk_max_frames": 128,
+    "n_fft": 2048,
+    "n_fft_bins": 1025,
+    "hop_length": 512,
+    "stft_mag_clamp_max": 100.0,
+    "stft_center": true,
+    "samples_per_frame_pair": 2048,
+    "prompt_framing": "[STOP][TEXT]<text_tokens>[START]",
+    "reference_n_threads": 2,
+    "reference_backend": "cpu-only",
+    "reference_flash_attn": false,
+    "reference_default_temp": 0.8,
+    "reference_default_top_k": 40,
+    "reference_default_top_p": 0.95,
+    "reference_default_repeat_penalty": 1.05,
+    "reference_default_repeat_last_n": -1,
+    "fixture_decoding": "greedy (temp=0, argmax lowest token_id on tie, repeat_penalty=1.0; hello_rp12 and fox_rp12 use repeat_penalty=1.2, penalty_last_n=64, generated tokens only; flash_attn=disabled)",
+    "upstream_soprano_defaults": {
+      "temperature": 0.0,
+      "top_p": 0.95,
+      "repetition_penalty": 1.2,
+      "max_new_tokens": 512,
+      "note": "upstream soprano uses temperature=0.0, top_p=0.95, repetition_penalty=1.2, and applies penalty across prompt+generated tokens; reference CLI defaults to repeat_penalty=1.05 over generated tokens only"
+    },
+    "hidden_state_convention": "post-output_norm hidden state that predicts each non-EOS token, including the prompt [START] state",
+    "vocos_spec_layout": "row-major [n_up, 1025, 2] interleaved (re, im) STFT output before ISTFT",
+    "istft_trim": "remove hop_length/2 = 256 samples after streaming ISTFT left-trim of (n_fft-hop)/2 = 768 (total 1024 = n_fft/2), resize to (n_frames-1)*2048",
+    "siren_vocos_default_note": "Deliberate departure from upstream Soprano: VocosDecodeOptions::default() sets zero_dc_nyquist=true. Upstream Vocos emits a constant ~-64 dBFS 16 kHz Nyquist tone (from positive exp(log_mag) at bin 1024 coherently summing across even-hop 512 overlap-add) plus ~-69.5 dBFS DC offset. Zeroing bins 0 and 1024 drops the 16 kHz tone to < -105 dBFS while keeping 47 Hz..15 kHz unchanged (< -112 dBFS diff). Upstream hello_audio.f32 and fox_audio.f32 retain those bins for raw parity tests with zero_dc_nyquist=false."
+  },
+  "cases": {
+    "hello": {
+      "text": "Hello world.",
+      "repeat_penalty": 1.0,
+      "n_prompt_tokens": 11,
+      "n_gen_tokens": 24,
+      "n_frames": 23,
+      "stopped": true,
+      "n_up": 89,
+      "n_row": 2050,
+      "n_vocos_chunks": 1,
+      "n_samples": 45056,
+      "prefill_argmax": 6136
+    },
+    "fox": {
+      "text": "The quick brown fox jumps over the lazy dog.",
+      "repeat_penalty": 1.0,
+      "n_prompt_tokens": 37,
+      "n_gen_tokens": 43,
+      "n_frames": 42,
+      "stopped": true,
+      "n_up": 165,
+      "n_row": 2050,
+      "n_vocos_chunks": 1,
+      "n_samples": 83968,
+      "prefill_argmax": 6136
+    },
+    "hello_rp12": {
+      "text": "Hello world.",
+      "repeat_penalty": 1.2,
+      "penalty_last_n": 64,
+      "penalty_scope": "generated_tokens_only",
+      "n_prompt_tokens": 11,
+      "n_gen_tokens": 24,
+      "n_frames": 23,
+      "stopped": true,
+      "prefill_argmax": 6136
+    },
+    "fox_rp12": {
+      "text": "The quick brown fox jumps over the lazy dog.",
+      "repeat_penalty": 1.2,
+      "penalty_last_n": 64,
+      "penalty_scope": "generated_tokens_only",
+      "n_prompt_tokens": 37,
+      "n_gen_tokens": 42,
+      "n_frames": 41,
+      "stopped": true,
+      "prefill_argmax": 6136
+    }
+  },
+  "files": {
+    "fox_audio.f32": {
+      "size": 335872,
+      "sha256": "527e10f24a8554b2792a8e5f849c711f2576aa2e92d711bb8692265d2635e311",
+      "dtype": "f32",
+      "shape": [
+        83968
+      ]
+    },
+    "fox_gen_tokens.i32": {
+      "size": 172,
+      "sha256": "7054a70eb24ae79c52b811ffd6cf73089c2ca217a4252144c737002d250a38d0",
+      "dtype": "i32",
+      "shape": [
+        43
+      ]
+    },
+    "fox_h_states.f32": {
+      "size": 86016,
+      "sha256": "ece55c9bc2f21decda9e048aaaeb0f50d5f559bad49197a5ec7141e0a546c114",
+      "dtype": "f32",
+      "shape": [
+        42,
+        512
+      ]
+    },
+    "fox_prefill_h.f32": {
+      "size": 2048,
+      "sha256": "b736d383573f0ab4a3df76b2252d9adb56d03b85ec57731fbe30ccc24f808d89",
+      "dtype": "f32",
+      "shape": [
+        512
+      ]
+    },
+    "fox_prompt_tokens.i32": {
+      "size": 148,
+      "sha256": "2976e90e3db026c26f7143413f9d1ddfb9f04bdc2a5e47d5323f1c695242abac",
+      "dtype": "i32",
+      "shape": [
+        37
+      ]
+    },
+    "fox_rp12_gen_tokens.i32": {
+      "size": 168,
+      "sha256": "09e6775b6964b544a5a40a2fd8250015abb575f186374f6e63a50221e750cd45",
+      "dtype": "i32",
+      "shape": [
+        42
+      ]
+    },
+    "fox_rp12_h_states.f32": {
+      "size": 83968,
+      "sha256": "919486fc3c708ce0f26fe3f0c2f3f398073db382a81b0ebba57c24ebca06bcec",
+      "dtype": "f32",
+      "shape": [
+        41,
+        512
+      ]
+    },
+    "hello_audio.f32": {
+      "size": 180224,
+      "sha256": "b0e468417ee7ee5a8c330d9d743d95e3f93f09e0cfe3b6f57b554b5fe03bc4f3",
+      "dtype": "f32",
+      "shape": [
+        45056
+      ]
+    },
+    "hello_gen_tokens.i32": {
+      "size": 96,
+      "sha256": "9fdfc1c5670c3de3d64309d80d78cbaecbee46cc5519a2d7d8acf17250651558",
+      "dtype": "i32",
+      "shape": [
+        24
+      ]
+    },
+    "hello_h_states.f32": {
+      "size": 47104,
+      "sha256": "de6c962dfc18c4c6eef09f1a101f505928e08d6222b07be38320c6fda0077855",
+      "dtype": "f32",
+      "shape": [
+        23,
+        512
+      ]
+    },
+    "hello_prefill_h.f32": {
+      "size": 2048,
+      "sha256": "430e46ffddd9929d071f2319d8a8f8a6b80b044b2d42c3af267afdd2ea4d5fef",
+      "dtype": "f32",
+      "shape": [
+        512
+      ]
+    },
+    "hello_prefill_logits_top16.json": {
+      "size": 762,
+      "sha256": "992633145ce9c5e9e8e6b086e4a59663ea908f504b5b2dffea8d9de08c464005",
+      "dtype": "json",
+      "note": "top-16 (token_id, logit) pairs from final prompt token logits"
+    },
+    "hello_prompt_tokens.i32": {
+      "size": 44,
+      "sha256": "b5494ab8576e19169e2b53672580797585101936c116d6a1ba09fa6865f1165e",
+      "dtype": "i32",
+      "shape": [
+        11
+      ]
+    },
+    "hello_rp12_gen_tokens.i32": {
+      "size": 96,
+      "sha256": "9fdfc1c5670c3de3d64309d80d78cbaecbee46cc5519a2d7d8acf17250651558",
+      "dtype": "i32",
+      "shape": [
+        24
+      ]
+    },
+    "hello_rp12_h_states.f32": {
+      "size": 47104,
+      "sha256": "de6c962dfc18c4c6eef09f1a101f505928e08d6222b07be38320c6fda0077855",
+      "dtype": "f32",
+      "shape": [
+        23,
+        512
+      ]
+    },
+    "hello_vocos_spec.f32": {
+      "size": 729800,
+      "sha256": "e23b57096014ca4a95a135aa6735f12b3822c62ca29fbb325729b2a42a0c60c5",
+      "dtype": "f32",
+      "shape": [
+        89,
+        1025,
+        2
+      ],
+      "layout": "row-major [n_up, n_fft_bins=1025, 2] interleaved (re, im) STFT output before ISTFT"
+    },
+    "tokenizer_cases.json": {
+      "size": 32524,
+      "sha256": "d88ff8f49563f5fc745a6ae5928a087c6deaef1c52c83cffc0bd0022ae933705",
+      "dtype": "json",
+      "note": "raw tokenization with add_special=false, parse_special=false"
+    }
+  }
+}

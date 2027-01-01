@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// 1D im2col for chunked Conv1d via tiled GEMM.
+// Input x_ct is channel-major [c_in, t_in].
+// Output col is row-major [t_tile, k_pad] with zero padding beyond c_in * kernel or t_out_total.
+
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer XBuf {
+    float x_ct[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer ColBuf {
+    float col[];
+};
+
+layout(push_constant) uniform Push {
+    uint c_in;
+    uint t_in;
+    uint t_out_total;
+    uint t_start;
+    uint t_tile;
+    uint kernel;
+    uint stride;
+    uint padding;
+    uint dilation;
+    uint k_pad;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint total = pc.t_tile * pc.k_pad;
+    if (i >= total || pc.k_pad == 0u) {
+        return;
+    }
+
+    uint row = i / pc.k_pad;
+    uint kcol = i % pc.k_pad;
+    uint t_out = pc.t_start + row;
+    uint k_valid = pc.c_in * pc.kernel;
+
+    if (kcol >= k_valid || t_out >= pc.t_out_total || pc.kernel == 0u) {
+        col[i] = 0.0;
+        return;
+    }
+
+    uint ci = kcol / pc.kernel;
+    uint k = kcol % pc.kernel;
+    int t_idx = int(t_out) * int(pc.stride) + int(k) * int(pc.dilation) - int(pc.padding);
+    if (t_idx >= 0 && t_idx < int(pc.t_in)) {
+        col[i] = x_ct[ci * pc.t_in + uint(t_idx)];
+    } else {
+        col[i] = 0.0;
+    }
+}

@@ -1,0 +1,33 @@
+siren: pure-Rust, zero-dependency, modular on-device text-to-speech engine.
+The full licence texts and copied-file provenance are in LICENSES.md beside this file.
+
+Zero external Rust crates are used in Cargo.lock.
+
+External toolchain and data-only entries pinned in third_party/pins.json (not stored in this repository):
+
+  llvm_hexagon   Upstream LLVM Hexagon toolchain (https://github.com/llvm/llvm-project,
+                 commit a3d24e4a4eb6066c4f3cb0cab31c452994c1c635), compiler-rt routines in
+                 dsp/rt_half.inc, and Android NDK libc++:
+                 Apache License 2.0 with LLVM Exceptions.
+  phonemis_data  Phonemis v0.4.0 (https://github.com/software-mansion-labs/Phonemis,
+                 commit 5ec260e33127de044bda7147f52cea27a7e2e491), data-only subset used
+                 without tagger.json:
+                   - lexicon_full.json (en-us, en-gb): derived from hexgrad/misaki (Apache-2.0).
+                   - phonemizer_en_{us,gb}.bin: Protophone neural G2P models (MIT, Copyright (c) 2026 IgorSwat).
+                   - es/phonemizer_es.bin: Protophone neural G2P model (MIT, Copyright (c) 2026 IgorSwat;
+                     separate pinned download, not shipped in repo or AAR; no espeak-ng code or runtime, weights trained on espeak-ng output).
+
+External model voices referenced in models/catalog.json (not stored in this repository):
+  - hexgrad/Kokoro-82M (Apache-2.0, rev f3ff3571791e39611d31c381e3a41a3af07b4987):
+    Spanish voices ef_dora, em_alex, em_santa (raw 510x256 f32 voice tables).
+
+Adapted components and clean-room references:
+  - software-mansion-labs/Verbalis (MIT) — clean-room reference for Spanish text normalization rules.
+  - Roar contributors (MIT) — zero-SDK Hexagon DSP support (dsp/), Rust engine snapshot,
+    Android packaging/unpacking/AAR verification helpers (android-core/, scripts/build-aar.sh, scripts/verify-aar/),
+    and verified HTTPS model downloader (android-models/)
+  - Gradle Wrapper 9.4.1 (Apache-2.0) — build-time Gradle wrapper under android-core/ and android-models/ (not shipped in AARs)
+  - oxstack/oxe open_abi (MIT, Copyright (c) 2026 Oscar Nordström)
+  - qualcomm/hexagon-mlir HMXPower.h constants (BSD-3-Clause, Qualcomm Technologies, Inc.)
+  - Google XNNPACK HMX microkernel templates (BSD-3-Clause, Copyright Facebook, Inc. / Google LLC)
+  - LLVM compiler-rt (Apache-2.0 WITH LLVM-exception)

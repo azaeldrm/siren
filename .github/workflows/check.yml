@@ -1,0 +1,52 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: PC checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SIREN_JOBS: "4"
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify pinned Rust version matches third_party/pins.json
+        run: |
+          python3 - <<'EOF'
+          import json
+          with open("third_party/pins.json", encoding="utf-8") as f:
+              want = json.load(f)["toolchain"]["rust_tested"]
+          assert want == "1.100.1", f"workflow pins 1.100.1, pins.json has {want}"
+          EOF
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.1"
+          components: rustfmt, clippy
+
+      - name: Install pinned ruff in isolated environment
+        run: |
+          RUFF_VER="$(python3 -c 'import tomllib; print(tomllib.load(open("ruff.toml", "rb"))["required-version"].lstrip("="))')"
+          python3 -m venv "${RUNNER_TEMP}/ruff-venv"
+          "${RUNNER_TEMP}/ruff-venv/bin/pip" install --disable-pip-version-check --no-cache-dir "ruff==${RUFF_VER}"
+          echo "${RUNNER_TEMP}/ruff-venv/bin" >> "${GITHUB_PATH}"
+
+      - name: Set up linters
+        run: ./scripts/setup-linters.sh
+
+      - name: Run checks
+        run: ./scripts/check.sh

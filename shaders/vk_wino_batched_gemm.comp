@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: MIT
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Batched FP32-acc GEMM for 1D Winograd F(6,3) and tiled F(4,4) (lean 4x8 tile).
+// Dispatched with gz = n_pts (8 for F(6,3), 7 for F(4,4)).
+// Reads coalesced V[pt, ci4_cnt, total_tiles] so adjacent tx read contiguous texels.
+// Computes M[pt, tile, co4] = sum_{blk=0..n_blk-1} V[pt, :, tile + blk] @ U[blk, pt, co4, :, :]^T.
+// Uses samplerBuffer (RGBA32F for IO_FP16=0, RGBA16F for IO_FP16=1). Always FP32 accumulation.
+//
+// Specialization constants:
+//   0: TILE_CO (2 = 8 out ch/thread)
+//   1: TILE_T  (4 tiles/thread; fixed 4x8 register tile)
+//   2: IO_FP16 (0 = R32G32B32A32_SFLOAT, 1 = R16G16B16A16_SFLOAT)
+//   3: WG_X    (default 16)
+//   4: WG_Y    (default 4)
+
+layout(constant_id = 0) const uint TILE_CO = 2u;
+layout(constant_id = 1) const uint TILE_T = 4u;
+layout(constant_id = 2) const uint IO_FP16 = 0u;
+layout(constant_id = 3) const uint WG_X = 16u;
+layout(constant_id = 4) const uint WG_Y = 4u;
+
+layout(local_size_x_id = 3, local_size_y_id = 4, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform samplerBuffer u_tex;
+layout(set = 0, binding = 1) uniform samplerBuffer v_tex;
+layout(std430, set = 0, binding = 2) writeonly buffer M32Buf { vec4 m32_buf[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer M16Buf { f16vec4 m16_buf[]; };
+
+layout(push_constant) uniform Push {
+    uint total_tiles;
+    uint ci4_cnt;
+    uint co4_cnt;
+    uint n_pts;
+    uint n_blk;
+    uint u_off; // offset into u_tex in texel units (8B for RGBA16F, 16B for RGBA32F)
+} pc;
+
+#define MAC4(acc, xv, w0, w1, w2, w3)  \
+    acc = fma(vec4(xv.x), w0, acc);    \
+    acc = fma(vec4(xv.y), w1, acc);    \
+    acc = fma(vec4(xv.z), w2, acc);    \
+    acc = fma(vec4(xv.w), w3, acc);
+
+void store_m(uint pt, uint tile, uint co4, vec4 v) {
+    if (tile >= pc.total_tiles) return;
+    uint idx = (pt * pc.total_tiles + tile) * pc.co4_cnt + co4;
+    if (IO_FP16 != 0u) {
+        m16_buf[idx] = f16vec4(clamp(v, vec4(-65504.0), vec4(65504.0)));
+    } else {
+        m32_buf[idx] = v;
+    }
+}
+
+void main() {
+    uint tx = gl_LocalInvocationID.x;
+    uint ty = gl_LocalInvocationID.y;
+    uint pt = gl_WorkGroupID.z;
+    if (pt >= pc.n_pts) return;
+
+    uint t_wg = gl_WorkGroupID.x * (WG_X * TILE_T);
+    uint co4_wg = gl_WorkGroupID.y * (WG_Y * TILE_CO);
+
+    uint co4_a = co4_wg + ty * TILE_CO;
+    if (co4_a >= pc.co4_cnt) return;
+    uint co4_b = co4_a + 1u;
+    bool has_b = (TILE_CO >= 2u) && (co4_b < pc.co4_cnt);
+
+    uint t0 = t_wg + tx;
+    uint t1 = t0 + WG_X;
+    uint t2 = t1 + WG_X;
+    uint t3 = t2 + WG_X;
+
+    vec4 acc0a = vec4(0.0), acc1a = vec4(0.0), acc2a = vec4(0.0), acc3a = vec4(0.0);
+    vec4 acc0b = vec4(0.0), acc1b = vec4(0.0), acc2b = vec4(0.0), acc3b = vec4(0.0);
+
+    uint ci4_cnt = pc.ci4_cnt;
+    uint co4_cnt = pc.co4_cnt;
+    uint total_tiles = pc.total_tiles;
+    int v_stride = int(total_tiles);
+    int v_pt_base = int(pt * ci4_cnt * total_tiles);
+    uint u_pt_stride = co4_cnt * ci4_cnt * 4u;
+    uint u_blk_stride = pc.n_pts * u_pt_stride;
+
+    for (uint blk = 0u; blk < pc.n_blk; ++blk) {
+        uint bt0 = t0 + blk;
+        uint bt1 = t1 + blk;
+        uint bt2 = t2 + blk;
+        uint bt3 = t3 + blk;
+        bool v0 = bt0 < total_tiles;
+        bool v1 = bt1 < total_tiles;
+        bool v2 = bt2 < total_tiles;
+        bool v3 = bt3 < total_tiles;
+        int i0 = int(bt0);
+        int i1 = int(bt1);
+        int i2 = int(bt2);
+        int i3 = int(bt3);
+
+        int u_pt_base = int(pc.u_off + blk * u_blk_stride + pt * u_pt_stride);
+        int ua_base = u_pt_base + int(co4_a * ci4_cnt * 4u);
+        int ub_base = u_pt_base + int(co4_b * ci4_cnt * 4u);
+        int v_ci_base = v_pt_base;
+
+        for (uint ci4 = 0u; ci4 < ci4_cnt; ++ci4) {
+            int ci4_i = int(ci4);
+            vec4 x0 = v0 ? texelFetch(v_tex, v_ci_base + i0) : vec4(0.0);
+            vec4 x1 = v1 ? texelFetch(v_tex, v_ci_base + i1) : vec4(0.0);
+            vec4 x2 = v2 ? texelFetch(v_tex, v_ci_base + i2) : vec4(0.0);
+            vec4 x3 = v3 ? texelFetch(v_tex, v_ci_base + i3) : vec4(0.0);
+            v_ci_base += v_stride;
+
+            int uo_a = ua_base + ci4_i * 4;
+            vec4 w0a = texelFetch(u_tex, uo_a + 0);
+            vec4 w1a = texelFetch(u_tex, uo_a + 1);
+            vec4 w2a = texelFetch(u_tex, uo_a + 2);
+            vec4 w3a = texelFetch(u_tex, uo_a + 3);
+            MAC4(acc0a, x0, w0a, w1a, w2a, w3a);
+            MAC4(acc1a, x1, w0a, w1a, w2a, w3a);
+            MAC4(acc2a, x2, w0a, w1a, w2a, w3a);
+            MAC4(acc3a, x3, w0a, w1a, w2a, w3a);
+
+            if (TILE_CO >= 2u && has_b) {
+                int uo_b = ub_base + ci4_i * 4;
+                vec4 w0b = texelFetch(u_tex, uo_b + 0);
+                vec4 w1b = texelFetch(u_tex, uo_b + 1);
+                vec4 w2b = texelFetch(u_tex, uo_b + 2);
+                vec4 w3b = texelFetch(u_tex, uo_b + 3);
+                MAC4(acc0b, x0, w0b, w1b, w2b, w3b);
+                MAC4(acc1b, x1, w0b, w1b, w2b, w3b);
+                MAC4(acc2b, x2, w0b, w1b, w2b, w3b);
+                MAC4(acc3b, x3, w0b, w1b, w2b, w3b);
+            }
+        }
+    }
+
+    store_m(pt, t0, co4_a, acc0a);
+    store_m(pt, t1, co4_a, acc1a);
+    store_m(pt, t2, co4_a, acc2a);
+    store_m(pt, t3, co4_a, acc3a);
+    if (TILE_CO >= 2u && has_b) {
+        store_m(pt, t0, co4_b, acc0b);
+        store_m(pt, t1, co4_b, acc1b);
+        store_m(pt, t2, co4_b, acc2b);
+        store_m(pt, t3, co4_b, acc3b);
+    }
+}

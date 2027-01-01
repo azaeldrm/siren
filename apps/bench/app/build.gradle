@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+
+plugins {
+  id 'com.android.application'
+}
+
+if (extensions.findByName('kotlin') == null) {
+  apply plugin: 'org.jetbrains.kotlin.android'
+}
+
+File resolveAar(File baseDir, String propName, String fallbackPath) {
+  def spec = (providers.gradleProperty(propName).orNull ?: "").trim()
+  if (spec) {
+    def f = new File(spec)
+    return f.isAbsolute() ? f : new File(baseDir, spec)
+  }
+  def fallback = new File(fallbackPath)
+  return fallback.isAbsolute() ? fallback : new File(baseDir, fallbackPath)
+}
+
+def appRootDir = rootProject.projectDir
+def sirenCoreAarFile = resolveAar(appRootDir, "sirenCoreAar", "../../build/aar/siren-android-0.1.0.aar")
+def sirenModelsAarFile = resolveAar(appRootDir, "sirenModelsAar", "../../build/aar/siren-android-models-0.1.0.aar")
+
+def sirenBenchStoreFileSpec = (providers.gradleProperty("sirenBenchStoreFile").orNull ?: "").trim()
+def sirenBenchStorePassword = providers.gradleProperty("sirenBenchStorePassword").orNull ?: "sirenbench"
+def sirenBenchKeyAlias = providers.gradleProperty("sirenBenchKeyAlias").orNull ?: "sirenbench"
+def sirenBenchKeyPassword = providers.gradleProperty("sirenBenchKeyPassword").orNull ?: "sirenbench"
+
+android {
+  namespace 'dev.azaeldrm.siren.bench'
+  compileSdk 36
+
+  defaultConfig {
+    applicationId 'dev.azaeldrm.siren.bench'
+    minSdk 31
+    targetSdk 36
+    versionCode 1
+    versionName '0.1.0-bench'
+    testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    testProguardFiles 'proguard-androidtest-rules.pro'
+    ndk {
+      abiFilters 'arm64-v8a'
+    }
+  }
+
+  testBuildType = "release"
+
+  signingConfigs {
+    release {
+      if (sirenBenchStoreFileSpec) {
+        def ks = new File(sirenBenchStoreFileSpec)
+        storeFile ks.isAbsolute() ? ks : new File(appRootDir, sirenBenchStoreFileSpec)
+        storePassword sirenBenchStorePassword
+        keyAlias sirenBenchKeyAlias
+        keyPassword sirenBenchKeyPassword
+      }
+    }
+  }
+
+  buildTypes {
+    release {
+      debuggable false
+      minifyEnabled true
+      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+      if (sirenBenchStoreFileSpec) {
+        signingConfig signingConfigs.release
+      }
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  testOptions {
+    unitTests {
+      returnDefaultValues = true
+      all { testTask ->
+        testTask.testLogging {
+          events "passed", "skipped", "failed"
+          showStandardStreams = false
+          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
+      }
+    }
+  }
+}
+
+def requireFileOrFail = { File f, String propName, String hint ->
+  if (!f.isFile()) {
+    throw new GradleException(
+      "siren-bench: required AAR not found at ${f.absolutePath}. " +
+      "Pass -P${propName}=<path> (${hint})."
+    )
+  }
+}
+
+tasks.matching { it.name == 'preBuild' }.configureEach {
+  doFirst {
+    requireFileOrFail(sirenCoreAarFile, "sirenCoreAar", "default ../../build/aar/siren-android-0.1.0.aar")
+    requireFileOrFail(sirenModelsAarFile, "sirenModelsAar", "default ../../build/aar/siren-android-models-0.1.0.aar")
+  }
+}
+
+tasks.matching {
+  it.name == 'packageRelease' || it.name == 'packageReleaseAndroidTest' ||
+    it.name == 'validateSigningRelease' || it.name == 'validateSigningReleaseAndroidTest'
+}.configureEach {
+  doFirst {
+    if (!sirenBenchStoreFileSpec) {
+      throw new GradleException(
+        "siren-bench: -PsirenBenchStoreFile=<path> is required when assembling signed release APKs."
+      )
+    }
+    def ks = new File(sirenBenchStoreFileSpec)
+    def resolvedKs = ks.isAbsolute() ? ks : new File(appRootDir, sirenBenchStoreFileSpec)
+    if (!resolvedKs.isFile()) {
+      throw new GradleException(
+        "siren-bench: release keystore not found at ${resolvedKs.absolutePath}."
+      )
+    }
+  }
+}
+
+dependencies {
+  implementation files(sirenCoreAarFile)
+  implementation files(sirenModelsAarFile)
+
+  testImplementation 'junit:junit:4.13.2'
+  androidTestImplementation 'junit:junit:4.13.2'
+  androidTestImplementation 'androidx.test:runner:1.7.0'
+  androidTestImplementation 'androidx.test:core:1.6.1'
+  androidTestImplementation 'androidx.test.ext:junit:1.1.5'
+}

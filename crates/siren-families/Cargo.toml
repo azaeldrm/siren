@@ -1,0 +1,20 @@
+[package]
+name = "siren-families"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["kokoro", "phonon", "soprano"]
+kokoro = ["dep:siren-cpu", "dep:siren-hexagon", "dep:siren-vulkan"]
+phonon = ["dep:siren-cpu"]
+soprano = ["dep:siren-cpu"]
+
+[dependencies]
+siren-core = { path = "../siren-core" }
+siren-cpu = { path = "../siren-cpu", optional = true }
+siren-hexagon = { path = "../siren-hexagon", optional = true }
+siren-vulkan = { path = "../siren-vulkan", optional = true }
+
+[lints]
+workspace = true

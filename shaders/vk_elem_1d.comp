@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// General-purpose 1D/2D elementwise and layout utility compute shader.
+//
+// Push constant ops:
+//   0 (ADD_SCALE):            out[i] = (a[i] + b[i]) * param0                     (i < n)
+//   1 (LEAKY_RELU):           out[i] = a[i] > 0.0 ? a[i] : a[i] * param0          (i < n)
+//   2 (TRANSPOSE_2D):         [rows=d0, cols=d1] -> [cols, rows]                  (n = d0 * d1)
+//   3 (INTERLEAVE_2X):        [C=d0, T=d1] -> [C, 2*T] duplicating steps          (n = d0 * 2 * d1)
+//   4 (REFLECT_PAD_1D):       [C, T_in=d0] -> [C, T_out=d2], left=d1              (n = C * d2)
+//   5 (CONCAT_CH):            copy [C_src=d1, T=d0] into channel offset d2        (n = d1 * d0)
+//   6 (AXPY):                 out[i] = a[i] * param0 + b[i] * param1              (i < n)
+//   7 (COPY_TC_TO_CT_SLICE):  [t_tile, C=d0] -> [C, T_total=d1] at t_start=d2     (n = t_tile * d0)
+//   8 (COPY_CT_SLICE_TO_TC):  [C=d0, T_total=d2] at t_start=d3 -> [t_tile, C_pad=d1] (n = t_tile * d1)
+
+layout(local_size_x = 128) in;
+
+layout(std430, binding = 0) readonly buffer BufA {
+    float data[];
+} buf_a;
+
+layout(std430, binding = 1) readonly buffer BufB {
+    float data[];
+} buf_b;
+
+layout(std430, binding = 2) writeonly buffer BufOut {
+    float data[];
+} buf_out;
+
+layout(push_constant) uniform Push {
+    uint op;
+    uint n;
+    uint d0;
+    uint d1;
+    uint d2;
+    uint d3;
+    float param0;
+    float param1;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.n) {
+        return;
+    }
+
+    if (pc.op == 0u) {
+        buf_out.data[i] = (buf_a.data[i] + buf_b.data[i]) * pc.param0;
+    } else if (pc.op == 1u) {
+        float v = buf_a.data[i];
+        buf_out.data[i] = v > 0.0 ? v : v * pc.param0;
+    } else if (pc.op == 2u) {
+        uint rows = pc.d0;
+        uint cols = pc.d1;
+        if (rows == 0u || cols == 0u) {
+            return;
+        }
+        uint r = i / cols;
+        uint c = i % cols;
+        buf_out.data[c * rows + r] = buf_a.data[i];
+    } else if (pc.op == 3u) {
+        uint t_in = pc.d1;
+        if (t_in == 0u) {
+            return;
+        }
+        uint t_out = 2u * t_in;
+        uint c = i / t_out;
+        uint t = (i % t_out) / 2u;
+        buf_out.data[i] = buf_a.data[c * t_in + t];
+    } else if (pc.op == 4u) {
+        uint t_in = pc.d0;
+        uint left = pc.d1;
+        uint t_out = pc.d2;
+        if (t_in == 0u || t_out == 0u) {
+            return;
+        }
+        uint c = i / t_out;
+        uint o = i % t_out;
+        int idx = int(o) - int(left);
+        if (t_in == 1u) {
+            idx = 0;
+        } else {
+            int period = 2 * int(t_in - 1u);
+            int m = idx;
+            if (m < 0) {
+                int shift = (-m + period - 1) / period;
+                m += shift * period;
+            }
+            m = int(uint(m) % uint(period));
+            if (m >= int(t_in)) {
+                m = period - m;
+            }
+            idx = m;
+        }
+        buf_out.data[i] = buf_a.data[c * t_in + uint(idx)];
+    } else if (pc.op == 5u) {
+        uint t_len = pc.d0;
+        if (t_len == 0u) {
+            return;
+        }
+        uint c = i / t_len;
+        uint t = i % t_len;
+        buf_out.data[(pc.d2 + c) * t_len + t] = buf_a.data[i];
+    } else if (pc.op == 6u) {
+        buf_out.data[i] = buf_a.data[i] * pc.param0 + buf_b.data[i] * pc.param1;
+    } else if (pc.op == 7u) {
+        uint c_len = pc.d0;
+        uint t_total = pc.d1;
+        uint t_start = pc.d2;
+        if (c_len == 0u || t_total == 0u) {
+            return;
+        }
+        uint t = i / c_len;
+        uint c = i % c_len;
+        uint dst_t = t_start + t;
+        if (dst_t < t_total) {
+            buf_out.data[c * t_total + dst_t] = buf_a.data[i];
+        }
+    } else if (pc.op == 8u) {
+        uint c_len = pc.d0;
+        uint c_pad = pc.d1;
+        uint t_total = pc.d2;
+        uint t_start = pc.d3;
+        if (c_pad == 0u) {
+            return;
+        }
+        uint t = i / c_pad;
+        uint c = i % c_pad;
+        uint src_t = t_start + t;
+        if (c < c_len && src_t < t_total) {
+            buf_out.data[i] = buf_a.data[c * t_total + src_t];
+        } else {
+            buf_out.data[i] = 0.0;
+        }
+    }
+}

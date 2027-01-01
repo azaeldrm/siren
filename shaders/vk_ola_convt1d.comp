@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// Chunked overlap-add for ConvTranspose1d via tiled GEMM.
+// Input col is row-major [t_in_tile, c_out * kernel].
+// Output y_ct is channel-major [c_out, t_out].
+// On first chunk (t_in_start == 0), overwrites y_ct (adding bias if flags & 1u).
+// On subsequent chunks (t_in_start > 0), accumulates into y_ct.
+
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer ColBuf {
+    float col[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer BiasBuf {
+    float bias[];
+};
+
+layout(std430, set = 0, binding = 2) buffer YBuf {
+    float y_ct[];
+};
+
+layout(push_constant) uniform Push {
+    uint c_out;
+    uint t_out;
+    uint t_in_total;
+    uint t_in_start;
+    uint t_in_tile;
+    uint kernel;
+    uint stride;
+    uint padding;
+    uint b_f32_off;
+    uint flags;
+} pc;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint total = pc.c_out * pc.t_out;
+    if (i >= total || pc.t_out == 0u || pc.stride == 0u) {
+        return;
+    }
+
+    uint co = i / pc.t_out;
+    uint to = i % pc.t_out;
+    uint s = to + pc.padding;
+    uint ck = pc.c_out * pc.kernel;
+    uint t_end = min(pc.t_in_start + pc.t_in_tile, pc.t_in_total);
+
+    float acc = 0.0;
+    for (uint k = 0u; k < pc.kernel; k++) {
+        if (s >= k) {
+            uint diff = s - k;
+            if ((diff % pc.stride) == 0u) {
+                uint ti = diff / pc.stride;
+                if (ti >= pc.t_in_start && ti < t_end) {
+                    acc += col[(ti - pc.t_in_start) * ck + co * pc.kernel + k];
+                }
+            }
+        }
+    }
+
+    if (pc.t_in_start == 0u) {
+        if ((pc.flags & 1u) != 0u) {
+            acc += bias[pc.b_f32_off + co];
+        }
+        y_ct[i] = acc;
+    } else {
+        y_ct[i] += acc;
+    }
+}

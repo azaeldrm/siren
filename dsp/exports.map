@@ -1,0 +1,6 @@
+{
+    global:
+        siren_dsp_skel_handle_invoke;
+    local:
+        *;
+};

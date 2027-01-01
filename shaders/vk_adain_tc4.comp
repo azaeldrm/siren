@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Vectorized Adaptive Instance Norm 1D over TC4 = [t_len, c4_cnt] activations with fused activation:
+//   mode 0: AdaIN + LeakyReLU(leaky_alpha)
+//   mode 1: AdaIN + Snake(alpha_buf[a_f32_off + c])  (inv_alpha hoisted out of t loop)
+//   mode 2: plain AdaIN
+// One workgroup (256 threads) processes 4 channels simultaneously in FP32.
+// 1-pass shifted mean + variance (2 total DRAM passes instead of 3).
+// Shared memory: 256 * 16 * 2 = 8,192 B.
+
+layout(constant_id = 0) const uint ACT_FP16 = 0u;
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer X16Buf   { f16vec4 x16[]; };
+layout(std430, set = 0, binding = 1) readonly buffer X32Buf   { vec4 x32[]; };
+layout(std430, set = 0, binding = 2) readonly buffer GBBuf    { float gb_buf[]; };
+layout(std430, set = 0, binding = 3) readonly buffer AlphaBuf { float alpha_buf[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Y16Buf  { f16vec4 y16[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer Y32Buf  { vec4 y32[]; };
+
+layout(push_constant) uniform Push {
+    uint c4_cnt;
+    uint t_len;
+    uint g_f32_off;
+    uint b_f32_off;
+    uint a_f32_off;
+    uint mode;
+    float eps;
+    float leaky_alpha;
+} pc;
+
+shared vec4 s_sum[256];
+shared vec4 s_sq[256];
+
+vec4 load_x(uint idx) {
+    return (ACT_FP16 != 0u) ? vec4(x16[idx]) : x32[idx];
+}
+
+void store_y(uint idx, vec4 v) {
+    if (ACT_FP16 != 0u) {
+        y16[idx] = f16vec4(clamp(v, vec4(-65504.0), vec4(65504.0)));
+    } else {
+        y32[idx] = v;
+    }
+}
+
+void main() {
+    uint c4 = gl_WorkGroupID.x;
+    if (c4 >= pc.c4_cnt || pc.t_len == 0u) {
+        return;
+    }
+
+    uint lid = gl_LocalInvocationID.x;
+    uint c4_cnt = pc.c4_cnt;
+    uint t_len = pc.t_len;
+    float inv_t = 1.0 / float(t_len);
+
+    // Pass 1: 1-pass shifted vec4 channel mean & variance in FP32.
+    vec4 x0 = load_x(c4);
+    vec4 sum = vec4(0.0);
+    vec4 sum_sq = vec4(0.0);
+    for (uint t = lid; t < t_len; t += 256u) {
+        vec4 d = load_x(t * c4_cnt + c4) - x0;
+        sum += d;
+        sum_sq = fma(d, d, sum_sq);
+    }
+    s_sum[lid] = sum;
+    s_sq[lid] = sum_sq;
+    barrier();
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (lid < stride) {
+            s_sum[lid] += s_sum[lid + stride];
+            s_sq[lid] += s_sq[lid + stride];
+        }
+        barrier();
+    }
+    vec4 d_mu = s_sum[0] * inv_t;
+    vec4 mu = x0 + d_mu;
+    vec4 var = max(s_sq[0] * inv_t - d_mu * d_mu, vec4(0.0));
+
+    uint g0 = pc.g_f32_off + c4 * 4u;
+    uint b0 = pc.b_f32_off + c4 * 4u;
+    vec4 g = vec4(gb_buf[g0 + 0u], gb_buf[g0 + 1u], gb_buf[g0 + 2u], gb_buf[g0 + 3u]);
+    vec4 bias = vec4(gb_buf[b0 + 0u], gb_buf[b0 + 1u], gb_buf[b0 + 2u], gb_buf[b0 + 3u]);
+    vec4 scale = (vec4(1.0) + g) * inversesqrt(var + vec4(pc.eps));
+
+    vec4 snake_a = vec4(0.0);
+    vec4 snake_inv_a = vec4(0.0);
+    bvec4 snake_active = bvec4(false);
+    if (pc.mode == 1u) {
+        uint a0 = pc.a_f32_off + c4 * 4u;
+        snake_a = vec4(
+            alpha_buf[a0 + 0u],
+            alpha_buf[a0 + 1u],
+            alpha_buf[a0 + 2u],
+            alpha_buf[a0 + 3u]
+        );
+        snake_active = greaterThanEqual(abs(snake_a), vec4(1e-12));
+        vec4 safe_a = mix(vec4(1.0), snake_a, snake_active);
+        snake_inv_a = mix(vec4(0.0), vec4(1.0) / safe_a, snake_active);
+    }
+
+    // Pass 2: normalize + affine + activation.
+    for (uint t = lid; t < t_len; t += 256u) {
+        uint idx = t * c4_cnt + c4;
+        vec4 y = (load_x(idx) - mu) * scale + bias;
+        if (pc.mode == 0u) {
+            y = mix(y * pc.leaky_alpha, y, greaterThan(y, vec4(0.0)));
+        } else if (pc.mode == 1u) {
+            vec4 s = sin(snake_a * y);
+            y = fma(s * s, snake_inv_a, y);
+        }
+        store_y(idx, y);
+    }
+}

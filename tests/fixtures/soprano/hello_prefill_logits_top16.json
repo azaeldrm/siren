@@ -1,0 +1,21 @@
+{
+  "argmax_token": 6136,
+  "top16": [
+    {"token_id": 6136, "logit": 10.4028645},
+    {"token_id": 6128, "logit": 9.458951},
+    {"token_id": 6137, "logit": 9.31354809},
+    {"token_id": 5816, "logit": 9.18935394},
+    {"token_id": 7736, "logit": 9.16026497},
+    {"token_id": 7408, "logit": 9.02580738},
+    {"token_id": 5808, "logit": 8.92350197},
+    {"token_id": 7416, "logit": 8.87523651},
+    {"token_id": 7728, "logit": 8.81707668},
+    {"token_id": 6144, "logit": 8.66646862},
+    {"token_id": 6135, "logit": 8.54740047},
+    {"token_id": 7720, "logit": 8.40919304},
+    {"token_id": 6120, "logit": 8.26914024},
+    {"token_id": 7727, "logit": 8.22926712},
+    {"token_id": 7407, "logit": 8.21295452},
+    {"token_id": 4536, "logit": 8.08079624}
+  ]
+}

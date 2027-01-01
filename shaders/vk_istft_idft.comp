@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// Kokoro 20-point real IDFT + periodic Hann window (N_FFT=20, n_bins=11, 22 spec channels).
+// Vulkan 1.1 compatible, zero extensions.
+//
+// Spec constant 0: IN_FP16
+//   0 = read vec4 F32 TC4 from binding 1 when (flags & 1) != 0
+//   1 = read packed f16vec4 (uvec2 via unpackHalf2x16) from binding 2 when (flags & 1) != 0
+//
+// Push constant flags:
+//   bit 0 == 0: read row-major [n_frames, 22] from binding 0
+//   bit 0 == 1: read TC4-padded24 [n_frames, 6] from binding 1 (IN_FP16=0) or 2 (IN_FP16=1)
+//   bit 1 == 1: logmag_sinphase (mag = exp(clamp(row[k], -80, 80)), ph = sin(row[11+k]))
+//   bit 1 == 0: linear mag / phase
+//
+// Output: windowed time-domain frames [n_frames, 20] in binding 3.
+// One thread per frame fr in 0..n_frames (WG_X = 256).
+
+layout(constant_id = 0) const uint IN_FP16 = 0u;
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer InRowBuf {
+    float in_row_buf[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer InTc4F32Buf {
+    vec4 in_tc4_f32[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer InTc4F16Buf {
+    uvec2 in_tc4_f16[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer FramesBuf {
+    float frames_buf[];
+};
+
+layout(push_constant) uniform Push {
+    uint n_frames;
+    uint flags; // bit 0 = input_is_tc4_padded24, bit 1 = logmag_sinphase
+    uint pad;
+} pc;
+
+// Exact f64-rounded DenseDftTables::new(20, hann(20)) inverse coefficients folded by symmetry:
+//   w[0] == 0.0, w[10] == 1.0, w[20 - n] == w[n] for n = 1..9.
+//   INV_COS_FOLD[(n - 1) * 11 + k] = (w[n] / 20) * w_k * cos(2 * pi * n * k / 20)
+//   INV_SIN_FOLD[(n - 1) * 9 + (k - 1)] = (w[n] / 20) * 2 * sin(2 * pi * n * k / 20)
+// where w_k = 1 for k in {0, 10}, else 2.
+const float INV_COS_FOLD[99] = float[99](
+    // n = 1
+    1.22358709e-03, 2.32740096e-03, 1.97980550e-03, 1.43841290e-03, 7.56218411e-04, 1.49846202e-19, -7.56218411e-04, -1.43841290e-03, -1.97980550e-03, -2.32740096e-03, -1.22358709e-03,
+    // n = 2
+    4.77457514e-03, 7.72542486e-03, 2.95084972e-03, -2.95084972e-03, -7.72542486e-03, -9.54915028e-03, -7.72542486e-03, -2.95084972e-03, 2.95084972e-03, 7.72542486e-03, 4.77457514e-03,
+    // n = 3
+    1.03053687e-02, 1.21146875e-02, -6.36906812e-03, -1.96019761e-02, -1.66744368e-02, -3.78613104e-18, 1.66744368e-02, 1.96019761e-02, 6.36906812e-03, -1.21146875e-02, -1.03053687e-02,
+    // n = 4
+    1.72745751e-02, 1.06762746e-02, -2.79508497e-02, -2.79508497e-02, 1.06762746e-02, 3.45491503e-02, 1.06762746e-02, -2.79508497e-02, -2.79508497e-02, 1.06762746e-02, 1.72745751e-02,
+    // n = 5
+    2.50000000e-02, 3.06161700e-18, -5.00000000e-02, -9.18485099e-18, 5.00000000e-02, 1.53080850e-17, -5.00000000e-02, -2.14313190e-17, 5.00000000e-02, 2.75545530e-17, -2.50000000e-02,
+    // n = 6
+    3.27254249e-02, -2.02254249e-02, -5.29508497e-02, 5.29508497e-02, 2.02254249e-02, -6.54508497e-02, 2.02254249e-02, 5.29508497e-02, -5.29508497e-02, -2.02254249e-02, 3.27254249e-02,
+    // n = 7
+    3.96946313e-02, -4.66638378e-02, -2.45326313e-02, 7.55036755e-02, -6.42272626e-02, -3.40283322e-17, 6.42272626e-02, -7.55036755e-02, 2.45326313e-02, 4.66638378e-02, -3.96946313e-02,
+    // n = 8
+    4.52254249e-02, -7.31762746e-02, 2.79508497e-02, 2.79508497e-02, -7.31762746e-02, 9.04508497e-02, -7.31762746e-02, 2.79508497e-02, 2.79508497e-02, -7.31762746e-02, 4.52254249e-02,
+    // n = 9
+    4.87764129e-02, -9.27782507e-02, 7.89218939e-02, -5.73401123e-02, 3.01454810e-02, 5.37604901e-17, -3.01454810e-02, 5.73401123e-02, -7.89218939e-02, 9.27782507e-02, -4.87764129e-02
+);
+
+const float INV_SIN_FOLD[81] = float[81](
+    // n = 1
+    7.56218411e-04, 1.43841290e-03, 1.97980550e-03, 2.32740096e-03, 2.44717419e-03, 2.32740096e-03, 1.97980550e-03, 1.43841290e-03, 7.56218411e-04,
+    // n = 2
+    5.61284971e-03, 9.08178160e-03, 9.08178160e-03, 5.61284971e-03, 1.16943363e-18, -5.61284971e-03, -9.08178160e-03, -9.08178160e-03, -5.61284971e-03,
+    // n = 3
+    1.66744368e-02, 1.96019761e-02, 6.36906812e-03, -1.21146875e-02, -2.06107374e-02, -1.21146875e-02, 6.36906812e-03, 1.96019761e-02, 1.66744368e-02,
+    // n = 4
+    3.28581945e-02, 2.03074810e-02, -2.03074810e-02, -3.28581945e-02, -8.46210126e-18, 3.28581945e-02, 2.03074810e-02, -2.03074810e-02, -3.28581945e-02,
+    // n = 5
+    5.00000000e-02, 6.12323400e-18, -5.00000000e-02, -1.22464680e-17, 5.00000000e-02, 1.83697020e-17, -5.00000000e-02, -2.44929360e-17, 5.00000000e-02,
+    // n = 6
+    6.22474571e-02, -3.84710442e-02, -3.84710442e-02, 6.22474571e-02, 2.40462521e-17, -6.22474571e-02, 3.84710442e-02, 3.84710442e-02, -6.22474571e-02,
+    // n = 7
+    6.42272626e-02, -7.55036755e-02, 2.45326313e-02, 4.66638378e-02, -7.93892626e-02, 4.66638378e-02, 2.45326313e-02, -7.55036755e-02, 6.42272626e-02,
+    // n = 8
+    5.31656755e-02, -8.60238700e-02, 8.60238700e-02, -5.31656755e-02, -4.43081374e-17, 5.31656755e-02, -8.60238700e-02, 8.60238700e-02, -5.31656755e-02,
+    // n = 9
+    3.01454810e-02, -5.73401123e-02, 7.89218939e-02, -9.27782507e-02, 9.75528258e-02, -9.27782507e-02, 7.89218939e-02, -5.73401123e-02, 3.01454810e-02
+);
+
+vec4 load_tc4(uint base, uint c4) {
+    if (IN_FP16 != 0u) {
+        uvec2 p = in_tc4_f16[base + c4];
+        vec2 lo = unpackHalf2x16(p.x);
+        vec2 hi = unpackHalf2x16(p.y);
+        return vec4(lo.x, lo.y, hi.x, hi.y);
+    } else {
+        return in_tc4_f32[base + c4];
+    }
+}
+
+void main() {
+    uint fr = gl_GlobalInvocationID.x;
+    if (fr >= pc.n_frames) {
+        return;
+    }
+
+    float row[22];
+    if ((pc.flags & 1u) != 0u) {
+        uint tc4_base = fr * 6u;
+        vec4 v0 = load_tc4(tc4_base, 0u);
+        vec4 v1 = load_tc4(tc4_base, 1u);
+        vec4 v2 = load_tc4(tc4_base, 2u);
+        vec4 v3 = load_tc4(tc4_base, 3u);
+        vec4 v4 = load_tc4(tc4_base, 4u);
+        vec4 v5 = load_tc4(tc4_base, 5u);
+        row[0] = v0.x; row[1] = v0.y; row[2] = v0.z; row[3] = v0.w;
+        row[4] = v1.x; row[5] = v1.y; row[6] = v1.z; row[7] = v1.w;
+        row[8] = v2.x; row[9] = v2.y; row[10] = v2.z; row[11] = v2.w;
+        row[12] = v3.x; row[13] = v3.y; row[14] = v3.z; row[15] = v3.w;
+        row[16] = v4.x; row[17] = v4.y; row[18] = v4.z; row[19] = v4.w;
+        row[20] = v5.x; row[21] = v5.y;
+    } else {
+        uint row_base = fr * 22u;
+        for (int k = 0; k < 22; ++k) {
+            row[k] = in_row_buf[row_base + uint(k)];
+        }
+    }
+
+    float re[11];
+    float im[11];
+    bool logmag_sinphase = (pc.flags & 2u) != 0u;
+    for (int k = 0; k < 11; ++k) {
+        float mag;
+        float ph;
+        if (logmag_sinphase) {
+            mag = exp(clamp(row[k], -80.0, 80.0));
+            ph = sin(row[11 + k]);
+        } else {
+            mag = row[k];
+            ph = row[11 + k];
+        }
+        re[k] = mag * cos(ph);
+        im[k] = mag * sin(ph);
+    }
+
+    uint out_base = fr * 20u;
+    // n = 0: periodic Hann window w[0] == 0.0.
+    frames_buf[out_base] = 0.0;
+
+    // Folded pairs (n, 20 - n) for n = 1..9.
+    for (int n = 1; n <= 9; ++n) {
+        int c_off = (n - 1) * 11;
+        int s_off = (n - 1) * 9;
+        float even_part = 0.0;
+        for (int k = 0; k < 11; ++k) {
+            even_part += re[k] * INV_COS_FOLD[c_off + k];
+        }
+        float odd_part = 0.0;
+        for (int k = 1; k <= 9; ++k) {
+            odd_part -= im[k] * INV_SIN_FOLD[s_off + (k - 1)];
+        }
+        frames_buf[out_base + uint(n)] = even_part + odd_part;
+        frames_buf[out_base + uint(20 - n)] = even_part - odd_part;
+    }
+
+    // n = 10: w[10] == 1.0, cos(pi * k) == (-1)^k, sin(pi * k) == 0.
+    float mid = re[0] + re[10]
+        + 2.0 * ((re[2] + re[4] + re[6] + re[8]) - (re[1] + re[3] + re[5] + re[7] + re[9]));
+    frames_buf[out_base + 10u] = mid * 0.05;
+}

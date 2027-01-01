@@ -1,0 +1,12 @@
+# Read by ripgrep and agent search tools, not by git: tracked files that only add noise to
+# code search. Open them by path, or search them with `rg --no-ignore`.
+# scripts/policy/hygiene.py fails if this file ever hides source, docs, or build files.
+
+# Lockfiles
+Cargo.lock
+*.lock
+
+# Bulky test fixtures (tests that load them stay searchable)
+tests/fixtures/*/manifest.json
+tests/fixtures/**/*.f32
+tests/fixtures/**/*.i32

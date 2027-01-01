@@ -1,0 +1,11 @@
+[package]
+name = "siren-cpu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+siren-core = { path = "../siren-core" }
+
+[lints]
+workspace = true

@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Adreno 750 margin GEMM v3: 128-bit usamplerBuffer weights (R32G32B32A32_UINT, 8 halfs/fetch)
+// with selectable activation precision (FP32 RGBA32F samplerBuffer or 128-bit FP16 usamplerBuffer).
+// Y[M, N/4] = X[M, K/4] @ W[N/4, K/4, 4]^T (+ bias, optional GELU_TANH). Always FP32 accumulation.
+//
+// Specialization constants:
+//   0: TILE_CO  (1 = 4 out ch/thread, 2 = 8 out ch/thread)
+//   1: TILE_M   (2 or 4 rows/thread)
+//   2: WG_X     (default 8)
+//   3: WG_Y     (default 8)
+//   4: ACT_FP16 (0 = RGBA32F x_tex, 1 = 128-bit FP16 x_utex)
+
+layout(constant_id = 0) const uint TILE_CO = 1u;
+layout(constant_id = 1) const uint TILE_M = 2u;
+layout(constant_id = 2) const uint WG_X = 8u;
+layout(constant_id = 3) const uint WG_Y = 8u;
+layout(constant_id = 4) const uint ACT_FP16 = 0u;
+
+layout(local_size_x_id = 2, local_size_y_id = 3, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform usamplerBuffer w_utex;
+layout(set = 0, binding = 1) uniform usamplerBuffer x_utex;
+layout(set = 0, binding = 2) uniform samplerBuffer  x_tex;
+layout(std430, set = 0, binding = 3) readonly buffer BBuf  { float b_buf[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Y16Buf { f16vec4 y16_buf[]; };
+layout(std430, set = 0, binding = 5) writeonly buffer Y32Buf { vec4 y32_buf[]; };
+
+layout(push_constant) uniform Push {
+    uint m;
+    uint n4_cnt;
+    uint k4_cnt; // must be even
+    uint flags;  // bit 0 = bias, bit 2 = GELU_TANH
+    uint w_off;  // offset into w_utex in 16-byte uvec4 texels
+    uint b_off;  // offset into b_buf in float elements
+} pc;
+
+#define MAC_W_PAIR(acc, x_v, u0, u1)                                              \
+    {                                                                             \
+        vec4 wa = vec4(unpackHalf2x16(u0.x), unpackHalf2x16(u0.y));               \
+        vec4 wb = vec4(unpackHalf2x16(u0.z), unpackHalf2x16(u0.w));               \
+        vec4 wc = vec4(unpackHalf2x16(u1.x), unpackHalf2x16(u1.y));               \
+        vec4 wd = vec4(unpackHalf2x16(u1.z), unpackHalf2x16(u1.w));               \
+        acc = fma(vec4(x_v.x), wa, acc);                                          \
+        acc = fma(vec4(x_v.y), wb, acc);                                          \
+        acc = fma(vec4(x_v.z), wc, acc);                                          \
+        acc = fma(vec4(x_v.w), wd, acc);                                          \
+    }
+
+vec4 apply_gelu_tanh(vec4 x) {
+    const float k0 = 0.7978845608028654; // sqrt(2 / pi)
+    const float k1 = 0.044715;
+    vec4 inner = clamp(k0 * (x + k1 * x * x * x), vec4(-15.0), vec4(15.0));
+    return 0.5 * x * (vec4(1.0) + tanh(inner));
+}
+
+void store_out(uint row, uint n4, vec4 v, vec4 bias, bool has_bias, bool has_gelu) {
+    if (row >= pc.m) return;
+    if (has_bias) v += bias;
+    if (has_gelu) v = apply_gelu_tanh(v);
+    uint idx = row * pc.n4_cnt + n4;
+    y32_buf[idx] = v;
+}
+
+void main() {
+    uint tx = gl_LocalInvocationID.x;
+    uint ty = gl_LocalInvocationID.y;
+
+    uint m_wg = gl_WorkGroupID.x * (WG_X * TILE_M);
+    uint n4_wg = gl_WorkGroupID.y * (WG_Y * TILE_CO);
+
+    uint n4_a = n4_wg + ty * TILE_CO;
+    if (n4_a >= pc.n4_cnt) return;
+    uint n4_b = n4_a + 1u;
+    bool has_b = (TILE_CO >= 2u) && (n4_b < pc.n4_cnt);
+
+    uint r0 = m_wg + tx;
+    uint r1 = r0 + WG_X;
+    uint r2 = r1 + WG_X;
+    uint r3 = r2 + WG_X;
+
+    bool v0 = r0 < pc.m;
+    bool v1 = r1 < pc.m;
+    bool v2 = (TILE_M == 4u) && (r2 < pc.m);
+    bool v3 = (TILE_M == 4u) && (r3 < pc.m);
+
+    uint k8_cnt = pc.k4_cnt >> 1u;
+    int xb0 = v0 ? int(r0 * k8_cnt) : 0;
+    int xb1 = v1 ? int(r1 * k8_cnt) : 0;
+    int xb2 = v2 ? int(r2 * k8_cnt) : 0;
+    int xb3 = v3 ? int(r3 * k8_cnt) : 0;
+
+    int w_off_i = int(pc.w_off);
+    int wa_base = w_off_i + int(n4_a * pc.k4_cnt * 2u);
+    int wb_base = w_off_i + int(n4_b * pc.k4_cnt * 2u);
+
+    vec4 acc0a = vec4(0.0), acc1a = vec4(0.0), acc2a = vec4(0.0), acc3a = vec4(0.0);
+    vec4 acc0b = vec4(0.0), acc1b = vec4(0.0), acc2b = vec4(0.0), acc3b = vec4(0.0);
+
+    for (uint k8 = 0u; k8 < k8_cnt; ++k8) {
+        int k8_i = int(k8);
+        vec4 x0_0, x0_1, x1_0, x1_1;
+        vec4 x2_0 = vec4(0.0), x2_1 = vec4(0.0);
+        vec4 x3_0 = vec4(0.0), x3_1 = vec4(0.0);
+        if (ACT_FP16 != 0u) {
+            uvec4 ux0 = v0 ? texelFetch(x_utex, xb0 + k8_i) : uvec4(0u);
+            uvec4 ux1 = v1 ? texelFetch(x_utex, xb1 + k8_i) : uvec4(0u);
+            x0_0 = vec4(unpackHalf2x16(ux0.x), unpackHalf2x16(ux0.y));
+            x0_1 = vec4(unpackHalf2x16(ux0.z), unpackHalf2x16(ux0.w));
+            x1_0 = vec4(unpackHalf2x16(ux1.x), unpackHalf2x16(ux1.y));
+            x1_1 = vec4(unpackHalf2x16(ux1.z), unpackHalf2x16(ux1.w));
+            if (TILE_M == 4u) {
+                uvec4 ux2 = v2 ? texelFetch(x_utex, xb2 + k8_i) : uvec4(0u);
+                uvec4 ux3 = v3 ? texelFetch(x_utex, xb3 + k8_i) : uvec4(0u);
+                x2_0 = vec4(unpackHalf2x16(ux2.x), unpackHalf2x16(ux2.y));
+                x2_1 = vec4(unpackHalf2x16(ux2.z), unpackHalf2x16(ux2.w));
+                x3_0 = vec4(unpackHalf2x16(ux3.x), unpackHalf2x16(ux3.y));
+                x3_1 = vec4(unpackHalf2x16(ux3.z), unpackHalf2x16(ux3.w));
+            }
+        } else {
+            int x_i = k8_i * 2;
+            x0_0 = v0 ? texelFetch(x_tex, xb0 * 2 + x_i + 0) : vec4(0.0);
+            x0_1 = v0 ? texelFetch(x_tex, xb0 * 2 + x_i + 1) : vec4(0.0);
+            x1_0 = v1 ? texelFetch(x_tex, xb1 * 2 + x_i + 0) : vec4(0.0);
+            x1_1 = v1 ? texelFetch(x_tex, xb1 * 2 + x_i + 1) : vec4(0.0);
+            if (TILE_M == 4u) {
+                x2_0 = v2 ? texelFetch(x_tex, xb2 * 2 + x_i + 0) : vec4(0.0);
+                x2_1 = v2 ? texelFetch(x_tex, xb2 * 2 + x_i + 1) : vec4(0.0);
+                x3_0 = v3 ? texelFetch(x_tex, xb3 * 2 + x_i + 0) : vec4(0.0);
+                x3_1 = v3 ? texelFetch(x_tex, xb3 * 2 + x_i + 1) : vec4(0.0);
+            }
+        }
+
+        int wo_a = wa_base + k8_i * 4;
+        uvec4 ua0 = texelFetch(w_utex, wo_a + 0);
+        uvec4 ua1 = texelFetch(w_utex, wo_a + 1);
+        uvec4 ua2 = texelFetch(w_utex, wo_a + 2);
+        uvec4 ua3 = texelFetch(w_utex, wo_a + 3);
+        MAC_W_PAIR(acc0a, x0_0, ua0, ua1);
+        MAC_W_PAIR(acc0a, x0_1, ua2, ua3);
+        MAC_W_PAIR(acc1a, x1_0, ua0, ua1);
+        MAC_W_PAIR(acc1a, x1_1, ua2, ua3);
+        if (TILE_M == 4u) {
+            MAC_W_PAIR(acc2a, x2_0, ua0, ua1);
+            MAC_W_PAIR(acc2a, x2_1, ua2, ua3);
+            MAC_W_PAIR(acc3a, x3_0, ua0, ua1);
+            MAC_W_PAIR(acc3a, x3_1, ua2, ua3);
+        }
+
+        if (TILE_CO >= 2u && has_b) {
+            int wo_b = wb_base + k8_i * 4;
+            uvec4 ub0 = texelFetch(w_utex, wo_b + 0);
+            uvec4 ub1 = texelFetch(w_utex, wo_b + 1);
+            uvec4 ub2 = texelFetch(w_utex, wo_b + 2);
+            uvec4 ub3 = texelFetch(w_utex, wo_b + 3);
+            MAC_W_PAIR(acc0b, x0_0, ub0, ub1);
+            MAC_W_PAIR(acc0b, x0_1, ub2, ub3);
+            MAC_W_PAIR(acc1b, x1_0, ub0, ub1);
+            MAC_W_PAIR(acc1b, x1_1, ub2, ub3);
+            if (TILE_M == 4u) {
+                MAC_W_PAIR(acc2b, x2_0, ub0, ub1);
+                MAC_W_PAIR(acc2b, x2_1, ub2, ub3);
+                MAC_W_PAIR(acc3b, x3_0, ub0, ub1);
+                MAC_W_PAIR(acc3b, x3_1, ub2, ub3);
+            }
+        }
+    }
+
+    bool has_bias = (pc.flags & 1u) != 0u;
+    bool has_gelu = (pc.flags & 4u) != 0u;
+    uint ba = pc.b_off + n4_a * 4u;
+    vec4 bias_a = has_bias
+        ? vec4(b_buf[ba + 0u], b_buf[ba + 1u], b_buf[ba + 2u], b_buf[ba + 3u])
+        : vec4(0.0);
+    store_out(r0, n4_a, acc0a, bias_a, has_bias, has_gelu);
+    store_out(r1, n4_a, acc1a, bias_a, has_bias, has_gelu);
+    if (TILE_M == 4u) {
+        store_out(r2, n4_a, acc2a, bias_a, has_bias, has_gelu);
+        store_out(r3, n4_a, acc3a, bias_a, has_bias, has_gelu);
+    }
+    if (TILE_CO >= 2u && has_b) {
+        uint bb = pc.b_off + n4_b * 4u;
+        vec4 bias_b = has_bias
+            ? vec4(b_buf[bb + 0u], b_buf[bb + 1u], b_buf[bb + 2u], b_buf[bb + 3u])
+            : vec4(0.0);
+        store_out(r0, n4_b, acc0b, bias_b, has_bias, has_gelu);
+        store_out(r1, n4_b, acc1b, bias_b, has_bias, has_gelu);
+        if (TILE_M == 4u) {
+            store_out(r2, n4_b, acc2b, bias_b, has_bias, has_gelu);
+            store_out(r3, n4_b, acc3b, bias_b, has_bias, has_gelu);
+        }
+    }
+}

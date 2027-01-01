@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// Kokoro 20-point Hann-windowed centered reflect-padded STFT (N_FFT=20, HOP=5, pad=10, bins=11).
+// Vulkan 1.1 compatible, zero extensions.
+//
+// Spec constant 0: OUT_FP16
+//   0 = write vec4 F32 TC4 to binding 2 when (flags & 1) != 0
+//   1 = write packed f16vec4 (bit-identical uvec2 via packHalf2x16) to binding 3 when (flags & 1) != 0
+//
+// Push constant flags:
+//   bit 0 == 0: write row-major [mag[0..11], phase[0..11]] to binding 1 (stride 22 floats)
+//   bit 0 == 1: write TC4-padded [mag[0..11], phase[0..11], 0.0, 0.0] as 6 vec4/f16vec4
+//
+// One thread per STFT frame fr in 0..n_har (WG_X = 256).
+
+layout(constant_id = 0) const uint OUT_FP16 = 0u;
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SrcBuf {
+    float src_buf[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer OutRowBuf {
+    float out_row_buf[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer OutTc4F32Buf {
+    vec4 out_tc4_f32[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer OutTc4F16Buf {
+    uvec2 out_tc4_f16[];
+};
+
+layout(push_constant) uniform Push {
+    uint n_wav;
+    uint n_har;
+    uint flags; // bit 0 = write_tc4_padded24
+    uint pad;
+} pc;
+
+const int N_FFT = 20;
+const int HOP = 5;
+const int PAD = 10;
+const float PI_F = 3.141592653589793;
+
+// Folded periodic Hann-windowed DFT coefficients matching DenseDftTables::new(20, hann(20)).
+// w[0] == 0.0, w[10] == 1.0, w[j] == w[20 - j] for j = 1..9.
+// re[k] = sum_{j=1..9} (x[j] + x[20 - j]) * FOLD_COS[k*9 + j-1] + x[10] * (-1)^k
+// im[k] = sum_{j=1..9} (x[j] - x[20 - j]) * FOLD_SIN[(k-1)*9 + j-1]   (0 for k=0,10)
+const float FOLD_COS[99] = float[99](
+    // k = 0
+    2.44717412e-02, 9.54915062e-02, 2.06107378e-01, 3.45491499e-01, 5.00000000e-01, 6.54508471e-01, 7.93892622e-01, 9.04508471e-01, 9.75528240e-01,
+    // k = 1
+    2.32740082e-02, 7.72542506e-02, 1.21146880e-01, 1.06762744e-01, 3.06161713e-17, -2.02254236e-01, -4.66638386e-01, -7.31762707e-01, -9.27782476e-01,
+    // k = 2
+    1.97980553e-02, 2.95084976e-02, -6.36906847e-02, -2.79508501e-01, -5.00000000e-01, -5.29508471e-01, -2.45326310e-01, 2.79508501e-01, 7.89218903e-01,
+    // k = 3
+    1.43841282e-02, -2.95084976e-02, -1.96019769e-01, -2.79508501e-01, -9.18485073e-17, 5.29508471e-01, 7.55036771e-01, 2.79508501e-01, -5.73401093e-01,
+    // k = 4
+    7.56218378e-03, -7.72542506e-02, -1.66744366e-01, 1.06762744e-01, 5.00000000e-01, 2.02254236e-01, -6.42272651e-01, -7.31762707e-01, 3.01454812e-01,
+    // k = 5
+    1.49846198e-18, -9.54915062e-02, -3.78613106e-17, 3.45491499e-01, 1.53080850e-16, -6.54508471e-01, -3.40283310e-16, 9.04508471e-01, 5.37604877e-16,
+    // k = 6
+    -7.56218378e-03, -7.72542506e-02, 1.66744366e-01, 1.06762744e-01, -5.00000000e-01, 2.02254236e-01, 6.42272651e-01, -7.31762707e-01, -3.01454812e-01,
+    // k = 7
+    -1.43841282e-02, -2.95084976e-02, 1.96019769e-01, -2.79508501e-01, -2.14313193e-16, 5.29508471e-01, -7.55036771e-01, 2.79508501e-01, 5.73401093e-01,
+    // k = 8
+    -1.97980553e-02, 2.95084976e-02, 6.36906847e-02, -2.79508501e-01, 5.00000000e-01, -5.29508471e-01, 2.45326310e-01, 2.79508501e-01, -7.89218903e-01,
+    // k = 9
+    -2.32740082e-02, 7.72542506e-02, -1.21146880e-01, 1.06762744e-01, 2.75545535e-16, -2.02254236e-01, 4.66638386e-01, -7.31762707e-01, 9.27782476e-01,
+    // k = 10
+    -2.44717412e-02, 9.54915062e-02, -2.06107378e-01, 3.45491499e-01, -5.00000000e-01, 6.54508471e-01, -7.93892622e-01, 9.04508471e-01, -9.75528240e-01
+);
+
+const float FOLD_SIN[81] = float[81](
+    // k = 1
+    -7.56218378e-03, -5.61284982e-02, -1.66744366e-01, -3.28581929e-01, -5.00000000e-01, -6.22474551e-01, -6.42272651e-01, -5.31656742e-01, -3.01454812e-01,
+    // k = 2
+    -1.43841282e-02, -9.08178166e-02, -1.96019769e-01, -2.03074813e-01, -6.12323426e-17, 3.84710431e-01, 7.55036771e-01, 8.60238671e-01, 5.73401093e-01,
+    // k = 3
+    -1.97980553e-02, -9.08178166e-02, -6.36906847e-02, 2.03074813e-01, 5.00000000e-01, 3.84710431e-01, -2.45326310e-01, -8.60238671e-01, -7.89218903e-01,
+    // k = 4
+    -2.32740082e-02, -5.61284982e-02, 1.21146880e-01, 3.28581929e-01, 1.22464685e-16, -6.22474551e-01, -4.66638386e-01, 5.31656742e-01, 9.27782476e-01,
+    // k = 5
+    -2.44717412e-02, -1.16943370e-17, 2.06107378e-01, 8.46210134e-17, -5.00000000e-01, -2.40462516e-16, 7.93892622e-01, 4.43081373e-16, -9.75528240e-01,
+    // k = 6
+    -2.32740082e-02, 5.61284982e-02, 1.21146880e-01, -3.28581929e-01, -1.83697015e-16, 6.22474551e-01, -4.66638386e-01, -5.31656742e-01, 9.27782476e-01,
+    // k = 7
+    -1.97980553e-02, 9.08178166e-02, -6.36906847e-02, -2.03074813e-01, 5.00000000e-01, -3.84710431e-01, -2.45326310e-01, 8.60238671e-01, -7.89218903e-01,
+    // k = 8
+    -1.43841282e-02, 9.08178166e-02, -1.96019769e-01, 2.03074813e-01, 2.44929371e-16, -3.84710431e-01, 7.55036771e-01, -8.60238671e-01, 5.73401093e-01,
+    // k = 9
+    -7.56218378e-03, 5.61284982e-02, -1.66744366e-01, 3.28581929e-01, -5.00000000e-01, 6.22474551e-01, -6.42272651e-01, 5.31656742e-01, -3.01454812e-01
+);
+
+// Exact DenseDftTables::new(20, hann(20)) Nyquist sine row (step = (2*pi/20)*10)
+// scaled by 1e15 so sub-1e-15 IEEE f64 residuals never flush to zero on mobile GPUs.
+// Only the sign of im_nyq matters for atan2(im_nyq, re < 0) (+/- PI).
+const float S_NYQ[20] = float[20](
+    -0.00000000e+00, -2.99692387e-03, 2.33886745e-02, -7.57226199e-02, 1.69242024e-01,
+    -3.06161702e-01, 4.80925024e-01, -6.80566609e-01, 8.86162758e-01, -1.07520974e+00,
+    1.22464681e+00, -4.77991772e+00, 1.32924402e+00, 1.55656374e+00, 1.12215841e+00,
+    -2.69484186e+00, 6.76968098e-01, 3.03145647e-01, 2.10498065e-01, -1.43882647e-01
+);
+
+uint reflect_index(int idx, uint len) {
+    if (len <= 1u) {
+        return 0u;
+    }
+    int l = int(len);
+    int period = 2 * (l - 1);
+    // Symmetric reflection is even: reflect(-x) == reflect(x), so keep `%` operand non-negative.
+    int m = (idx < 0) ? -idx : idx;
+    m = m % period;
+    if (m >= l) {
+        m = period - m;
+    }
+    return uint(m);
+}
+
+uvec2 pack_f16vec4(vec4 v) {
+    vec4 c = clamp(v, vec4(-65504.0), vec4(65504.0));
+    return uvec2(packHalf2x16(c.xy), packHalf2x16(c.zw));
+}
+
+void store_tc4(uint base, uint c4, vec4 v) {
+    if (OUT_FP16 != 0u) {
+        out_tc4_f16[base + c4] = pack_f16vec4(v);
+    } else {
+        out_tc4_f32[base + c4] = v;
+    }
+}
+
+void main() {
+    uint fr = gl_GlobalInvocationID.x;
+    if (fr >= pc.n_har || pc.n_wav == 0u) {
+        return;
+    }
+
+    int start = int(fr) * HOP - PAD;
+    float even_s[9];
+    float odd_s[9];
+    float x10;
+
+    if (start >= 0 && start + N_FFT <= int(pc.n_wav)) {
+        uint s = uint(start);
+        for (int j = 1; j <= 9; ++j) {
+            float a = src_buf[s + uint(j)];
+            float b = src_buf[s + uint(N_FFT - j)];
+            even_s[j - 1] = a + b;
+            odd_s[j - 1] = a - b;
+        }
+        x10 = src_buf[s + 10u];
+    } else {
+        for (int j = 1; j <= 9; ++j) {
+            float a = src_buf[reflect_index(start + j, pc.n_wav)];
+            float b = src_buf[reflect_index(start + (N_FFT - j), pc.n_wav)];
+            even_s[j - 1] = a + b;
+            odd_s[j - 1] = a - b;
+        }
+        x10 = src_buf[reflect_index(start + 10, pc.n_wav)];
+    }
+
+    float mag[11];
+    float ph[11];
+
+    // k = 0 (DC)
+    {
+        float re = x10;
+        for (int j = 0; j < 9; ++j) {
+            re += even_s[j] * FOLD_COS[j];
+        }
+        mag[0] = abs(re);
+        ph[0] = (re < 0.0) ? PI_F : 0.0;
+    }
+
+    // Interior bins k = 1..9
+    for (int k = 1; k <= 9; ++k) {
+        int c_off = k * 9;
+        int s_off = (k - 1) * 9;
+        float re = ((k & 1) == 0) ? x10 : -x10;
+        float im = 0.0;
+        for (int j = 0; j < 9; ++j) {
+            re += even_s[j] * FOLD_COS[c_off + j];
+            im += odd_s[j] * FOLD_SIN[s_off + j];
+        }
+        mag[k] = sqrt(re * re + im * im);
+        ph[k] = (re == 0.0 && im == 0.0) ? 0.0 : atan(im, re);
+    }
+
+    // k = 10 (Nyquist) — match DenseDftTables exact +/-PI branch cut sign.
+    {
+        float re = x10;
+        for (int j = 0; j < 9; ++j) {
+            re += even_s[j] * FOLD_COS[90 + j];
+        }
+        mag[10] = abs(re);
+        if (re < 0.0) {
+            float im_nyq = 0.0;
+            if (start >= 0 && start + N_FFT <= int(pc.n_wav)) {
+                uint s = uint(start);
+                for (int i = 1; i < N_FFT; ++i) {
+                    im_nyq += src_buf[s + uint(i)] * S_NYQ[i];
+                }
+            } else {
+                for (int i = 1; i < N_FFT; ++i) {
+                    im_nyq += src_buf[reflect_index(start + i, pc.n_wav)] * S_NYQ[i];
+                }
+            }
+            ph[10] = (im_nyq < 0.0) ? -PI_F : PI_F;
+        } else {
+            ph[10] = 0.0;
+        }
+    }
+
+    if ((pc.flags & 1u) == 0u) {
+        uint row_base = fr * 22u;
+        for (int k = 0; k < 11; ++k) {
+            out_row_buf[row_base + uint(k)] = mag[k];
+            out_row_buf[row_base + 11u + uint(k)] = ph[k];
+        }
+    } else {
+        uint tc4_base = fr * 6u;
+        store_tc4(tc4_base, 0u, vec4(mag[0], mag[1], mag[2], mag[3]));
+        store_tc4(tc4_base, 1u, vec4(mag[4], mag[5], mag[6], mag[7]));
+        store_tc4(tc4_base, 2u, vec4(mag[8], mag[9], mag[10], ph[0]));
+        store_tc4(tc4_base, 3u, vec4(ph[1], ph[2], ph[3], ph[4]));
+        store_tc4(tc4_base, 4u, vec4(ph[5], ph[6], ph[7], ph[8]));
+        store_tc4(tc4_base, 5u, vec4(ph[9], ph[10], 0.0, 0.0));
+    }
+}

@@ -1,0 +1,20 @@
+<!-- SPDX-License-Identifier: MIT -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+  <application
+    android:allowBackup="false"
+    android:label="Siren Test">
+    <activity
+      android:name=".MotionOverlayActivity"
+      android:exported="true"
+      android:showWhenLocked="true"
+      android:turnScreenOn="true" />
+    <service
+      android:name=".SirenLoopForegroundService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback" />
+  </application>
+</manifest>

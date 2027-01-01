@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MIT
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// 1D Winograd F(6, 3) input transform (FP32 algebra, Cook-Toom N=8 points).
+// Decomposes dilation d into d independent contiguous streams r = 0..d-1.
+// Reads X[T, C_in/4] (f16vec4), writes coalesced V[8, C_in/4, total_tiles] (vec4 or f16vec4).
+// Optional fused AdaIN + Snake transform on in-bounds inputs (flags bit 0).
+//
+// Specialization constant:
+//   0: IO_FP16 (0 = FP32 V buffer, 1 = FP16 V buffer; transform math is ALWAYS FP32)
+
+layout(constant_id = 0) const uint IO_FP16 = 0u;
+layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer X16Buf   { f16vec4 x16_buf[]; };
+layout(std430, set = 0, binding = 1) readonly buffer MatBuf   { float mat_buf[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer V32Buf  { vec4 v32_buf[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer V16Buf  { f16vec4 v16_buf[]; };
+layout(std430, set = 0, binding = 4) readonly buffer StatsBuf { vec4 stats_buf[]; };
+layout(std430, set = 0, binding = 5) readonly buffer AlphaBuf { float alpha_buf[]; };
+
+layout(push_constant) uniform Push {
+    uint t_in;
+    uint ci4_cnt;
+    uint dilation;
+    uint pad_j;
+    uint tiles_per_stream;
+    uint tiles_stride;
+    uint total_tiles;
+    uint a_f32_off;
+    uint flags; // bit 0 = fused AdaIN + Snake
+} pc;
+
+void main() {
+    uint ci4 = gl_GlobalInvocationID.x;
+    uint tile_global = gl_GlobalInvocationID.y;
+    if (ci4 >= pc.ci4_cnt || tile_global >= pc.total_tiles) return;
+
+    uint r = tile_global / pc.tiles_stride;
+    uint local_t = tile_global - r * pc.tiles_stride;
+
+    int t_in_i = int(pc.t_in);
+    int dil_i = int(pc.dilation);
+    int base_j = int(local_t * 6u) - int(pc.pad_j);
+
+    bool fused = (pc.flags & 1u) != 0u;
+    vec4 mu = vec4(0.0);
+    vec4 scale = vec4(1.0);
+    vec4 bias = vec4(0.0);
+    vec4 snake_a = vec4(0.0);
+    vec4 snake_inv_a = vec4(0.0);
+    if (fused) {
+        uint sb = ci4 * 3u;
+        mu = stats_buf[sb + 0u];
+        scale = stats_buf[sb + 1u];
+        bias = stats_buf[sb + 2u];
+        uint a0 = pc.a_f32_off + ci4 * 4u;
+        snake_a = vec4(
+            alpha_buf[a0 + 0u],
+            alpha_buf[a0 + 1u],
+            alpha_buf[a0 + 2u],
+            alpha_buf[a0 + 3u]
+        );
+        bvec4 snake_active = greaterThanEqual(abs(snake_a), vec4(1e-12));
+        vec4 safe_a = mix(vec4(1.0), snake_a, snake_active);
+        snake_inv_a = mix(vec4(0.0), vec4(1.0) / safe_a, snake_active);
+    }
+
+    vec4 d[8];
+    for (int i = 0; i < 8; ++i) {
+        int ti = int(r) + (base_j + i) * dil_i;
+        if (ti >= 0 && ti < t_in_i) {
+            vec4 xv = vec4(x16_buf[uint(ti) * pc.ci4_cnt + ci4]);
+            if (fused) {
+                xv = (xv - mu) * scale + bias;
+                vec4 s = sin(snake_a * xv);
+                xv = fma(s * s, snake_inv_a, xv);
+            }
+            d[i] = xv;
+        } else {
+            d[i] = vec4(0.0);
+        }
+    }
+
+    uint ci4_cnt = pc.ci4_cnt;
+    uint total_tiles = pc.total_tiles;
+    uint pt_stride = ci4_cnt * total_tiles;
+    uint out_base = ci4 * total_tiles + tile_global;
+    for (uint pt = 0u; pt < 8u; ++pt) {
+        uint row = pt * 8u;
+        vec4 acc = vec4(0.0);
+        acc = fma(vec4(mat_buf[row + 0u]), d[0], acc);
+        acc = fma(vec4(mat_buf[row + 1u]), d[1], acc);
+        acc = fma(vec4(mat_buf[row + 2u]), d[2], acc);
+        acc = fma(vec4(mat_buf[row + 3u]), d[3], acc);
+        acc = fma(vec4(mat_buf[row + 4u]), d[4], acc);
+        acc = fma(vec4(mat_buf[row + 5u]), d[5], acc);
+        acc = fma(vec4(mat_buf[row + 6u]), d[6], acc);
+        acc = fma(vec4(mat_buf[row + 7u]), d[7], acc);
+        uint idx = pt * pt_stride + out_base;
+        if (IO_FP16 != 0u) {
+            v16_buf[idx] = f16vec4(clamp(acc, vec4(-65504.0), vec4(65504.0)));
+        } else {
+            v32_buf[idx] = acc;
+        }
+    }
+}

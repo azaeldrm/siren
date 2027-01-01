@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "id": "kokoro-82m",
+  "family": "kokoro",
+  "name": "Kokoro 82M",
+  "languages": ["en-US", "en-GB", "es"],
+  "license": "Apache-2.0",
+  "default_voice": "af_heart",
+  "published": true,
+  "files": {
+    "model": {
+      "path": "siren-kokoro-82m-f16.gguf",
+      "size": 218144544,
+      "sha256": "e480ff35e94270b9abe215f6033724cb2b6636a4ddcb2071f56ea8e7dec3de52"
+    },
+    "lexicon.en-us": {
+      "path": "en-us/lexicon_full.json",
+      "size": 6254347,
+      "sha256": "ef0b19a0126455e4216fb08083c8b50f7e85f98f6055738129a89d2095e635d7"
+    },
+    "g2p.en-us": {
+      "path": "en-us/phonemizer_en_us.bin",
+      "size": 7094120,
+      "sha256": "e059561fb8d51eadfd2000965be30e31f0152e7e8c8b4fcf7859dbcce8557576"
+    },
+    "lexicon.en-gb": {
+      "path": "en-gb/lexicon_full.json",
+      "size": 6664570,
+      "sha256": "52167ca536a93d56a02e8b1db29f572438cb7103737ef2c3f8dd9dbfc0b35e0a"
+    },
+    "g2p.en-gb": {
+      "path": "en-gb/phonemizer_en_gb.bin",
+      "size": 7094120,
+      "sha256": "3d4fe5a541c02de30879a5b84b88f5229f5b31f8fb2dcf7e89a1ce3a6c330334"
+    },
+    "g2p.es": {
+      "path": "es/phonemizer_es.bin",
+      "size": 7094120,
+      "sha256": "8dc68946e12c1a233ac9153fd369f6418b930a3d731587ff64dc789f44d75a52"
+    },
+    "voice.ef_dora": {
+      "path": "voices/ef_dora.bin",
+      "size": 522240,
+      "sha256": "f66ec66bd295acb18372e37008533a9a3228483ccd294e7538d5d9294ac9a532"
+    },
+    "voice.em_alex": {
+      "path": "voices/em_alex.bin",
+      "size": 522240,
+      "sha256": "27809e9eafdcbcfff90a3016c697568676531de2a2c39cee29c96c7bd6b83e95"
+    },
+    "voice.em_santa": {
+      "path": "voices/em_santa.bin",
+      "size": 522240,
+      "sha256": "ad43b774e1ca24d05c6161297d8aeb770ac3d29bb95daf516727af5f7d543683"
+    }
+  },
+  "voices": [
+    { "id": "af_alloy", "name": "Alloy", "language": "en-US" },
+    { "id": "af_aoede", "name": "Aoede", "language": "en-US" },
+    { "id": "af_bella", "name": "Bella", "language": "en-US" },
+    { "id": "af_heart", "name": "Heart", "language": "en-US" },
+    { "id": "af_jessica", "name": "Jessica", "language": "en-US" },
+    { "id": "af_kore", "name": "Kore", "language": "en-US" },
+    { "id": "af_nicole", "name": "Nicole", "language": "en-US" },
+    { "id": "af_nova", "name": "Nova", "language": "en-US" },
+    { "id": "af_river", "name": "River", "language": "en-US" },
+    { "id": "af_sarah", "name": "Sarah", "language": "en-US" },
+    { "id": "af_sky", "name": "Sky", "language": "en-US" },
+    { "id": "am_adam", "name": "Adam", "language": "en-US" },
+    { "id": "am_echo", "name": "Echo", "language": "en-US" },
+    { "id": "am_eric", "name": "Eric", "language": "en-US" },
+    { "id": "am_fenrir", "name": "Fenrir", "language": "en-US" },
+    { "id": "am_liam", "name": "Liam", "language": "en-US" },
+    { "id": "am_michael", "name": "Michael", "language": "en-US" },
+    { "id": "am_onyx", "name": "Onyx", "language": "en-US" },
+    { "id": "am_puck", "name": "Puck", "language": "en-US" },
+    { "id": "am_santa", "name": "Santa", "language": "en-US" },
+    { "id": "bf_alice", "name": "Alice", "language": "en-GB" },
+    { "id": "bf_emma", "name": "Emma", "language": "en-GB" },
+    { "id": "bf_isabella", "name": "Isabella", "language": "en-GB" },
+    { "id": "bf_lily", "name": "Lily", "language": "en-GB" },
+    { "id": "bm_daniel", "name": "Daniel", "language": "en-GB" },
+    { "id": "bm_fable", "name": "Fable", "language": "en-GB" },
+    { "id": "bm_george", "name": "George", "language": "en-GB" },
+    { "id": "bm_lewis", "name": "Lewis", "language": "en-GB" },
+    { "id": "ef_dora", "name": "Dora", "language": "es", "file": "voice.ef_dora" },
+    { "id": "em_alex", "name": "Alex", "language": "es", "file": "voice.em_alex" },
+    { "id": "em_santa", "name": "Santa", "language": "es", "file": "voice.em_santa" }
+  ]
+}

@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// Persistent single-WG-per-direction GPU BiLSTM recurrent step kernel (FP32 state & acc).
+// Dispatched with (gx=1, gy=1, gz=2): z=0 runs forward t=0..T-1, z=1 runs backward t=T-1..0.
+// Input gates_ih[T, 2, h, 4] (FP32 vec4 = (i, f, g, o)) were precomputed by GEMM v3 + bias.
+// W_hh layout: [2, h/2, h, 8] packed as uvec4 (128-bit usamplerBuffer):
+//   uvec4 holds (w_i, w_f, w_g, w_o) for hidden unit u and pair (2j, 2j+1).
+// Output: Y[T, 2, h] (FP32).
+//
+// Specialization constant:
+//   0: WG_X (256; requires h == 256)
+
+layout(constant_id = 0) const uint WG_X = 256u;
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform usamplerBuffer w_hh_utex;
+layout(std430, set = 0, binding = 1) readonly buffer GatesBuf { vec4 gates_ih[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer YBuf    { float y_buf[]; };
+
+layout(push_constant) uniform Push {
+    uint t_len;
+    uint h_dim; // 256
+    uint w_off; // offset into w_hh_utex in 16-byte uvec4 texels
+} pc;
+
+shared float s_h[256];
+
+float sigmoid_f(float x) {
+    return 1.0 / (1.0 + exp(-clamp(x, -40.0, 40.0)));
+}
+
+float tanh_f(float x) {
+    return tanh(clamp(x, -15.0, 15.0));
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint dir = gl_WorkGroupID.z;
+    if (dir >= 2u) return;
+
+    uint h_dim = pc.h_dim; // 256
+    uint h_half = h_dim >> 1u; // 128
+    uint dir_w_base = pc.w_off + dir * h_half * h_dim;
+
+    // Initialize hidden and cell states to zero.
+    float c0 = 0.0;
+    s_h[tid] = 0.0;
+    barrier();
+
+    for (uint step = 0u; step < pc.t_len; ++step) {
+        uint t = (dir == 0u) ? step : (pc.t_len - 1u - step);
+        uint g_base = (t * 2u + dir) * h_dim;
+
+        vec4 acc0 = gates_ih[g_base + tid];
+
+        for (uint j = 0u; j < h_half; ++j) {
+            float h_even = s_h[j * 2u + 0u];
+            float h_odd  = s_h[j * 2u + 1u];
+            int w_idx = int(dir_w_base + j * h_dim + tid);
+            uvec4 uw0 = texelFetch(w_hh_utex, w_idx);
+            vec4 w0_e = vec4(unpackHalf2x16(uw0.x), unpackHalf2x16(uw0.y));
+            vec4 w0_o = vec4(unpackHalf2x16(uw0.z), unpackHalf2x16(uw0.w));
+            acc0 = fma(vec4(h_even), w0_e, acc0);
+            acc0 = fma(vec4(h_odd),  w0_o, acc0);
+        }
+
+        // Wait until all threads finish reading previous s_h before writing new s_h.
+        barrier();
+
+        float i0 = sigmoid_f(acc0.x);
+        float f0 = sigmoid_f(acc0.y);
+        float g0 = tanh_f(acc0.z);
+        float o0 = sigmoid_f(acc0.w);
+        c0 = f0 * c0 + i0 * g0;
+        float h0 = o0 * tanh_f(c0);
+        s_h[tid] = h0;
+        y_buf[(t * 2u + dir) * h_dim + tid] = h0;
+
+        barrier();
+    }
+}

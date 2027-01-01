@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: MIT
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Direct ConvTranspose1d via 128-bit usamplerBuffer weights (R32G32B32A32_UINT, FP32 acc).
+// Packs 2 consecutive f16vec4s per uvec4 fetch, cutting TP issue rate in half.
+//
+// Specialization constants:
+//   0: TILE_CO  (2 = 8 out ch/thread)
+//   1: TILE_T   (4 or 8 q positions/thread)
+//   2: WG_X     (default 16)
+//   3: WG_Y     (default 4)
+//   4: ACT_FP16 (0 = RGBA32F x_tex / vec4 y32_buf, 1 = 128-bit x_utex / f16vec4 y16_buf)
+
+layout(constant_id = 0) const uint TILE_CO = 2u;
+layout(constant_id = 1) const uint TILE_T = 4u;
+layout(constant_id = 2) const uint WG_X = 16u;
+layout(constant_id = 3) const uint WG_Y = 4u;
+layout(constant_id = 4) const uint ACT_FP16 = 1u;
+
+layout(local_size_x_id = 2, local_size_y_id = 3, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform usamplerBuffer w_utex;
+layout(set = 0, binding = 1) uniform usamplerBuffer x_utex;
+layout(set = 0, binding = 2) uniform samplerBuffer  x_tex;
+layout(std430, set = 0, binding = 3) readonly buffer BBuf { float b_buf[]; };
+layout(std430, set = 0, binding = 4) buffer Y16Buf        { f16vec4 y16_buf[]; };
+layout(std430, set = 0, binding = 5) buffer Y32Buf        { vec4 y32_buf[]; };
+
+layout(push_constant) uniform Push {
+    uint t_in;
+    uint t_out;
+    uint ci4_cnt; // must be even
+    uint co4_cnt;
+    uint kernel;
+    uint stride;
+    uint padding;
+    uint flags;
+    uint w_off; // offset into w_utex in 16-byte uvec4 texels
+    uint b_off; // offset into b_buf in float elements
+} pc;
+
+vec4 load_bias(uint co4, bool has_bias) {
+    if (!has_bias) return vec4(0.0);
+    uint b0 = pc.b_off + co4 * 4u;
+    return vec4(b_buf[b0 + 0u], b_buf[b0 + 1u], b_buf[b0 + 2u], b_buf[b0 + 3u]);
+}
+
+void store_out(int t_out, uint co4, vec4 v, vec4 bias, bool has_bias, bool add_y) {
+    if (t_out < 0 || t_out >= int(pc.t_out)) return;
+    if (has_bias) v += bias;
+    uint idx = uint(t_out) * pc.co4_cnt + co4;
+    if (ACT_FP16 != 0u) {
+        if (add_y) v += vec4(y16_buf[idx]);
+        y16_buf[idx] = f16vec4(clamp(v, vec4(-65504.0), vec4(65504.0)));
+    } else {
+        if (add_y) v += y32_buf[idx];
+        y32_buf[idx] = v;
+    }
+}
+
+#define MAC_W_PAIR(acc, x_v, u0, u1)                                              \
+    {                                                                             \
+        vec4 wa = vec4(unpackHalf2x16(u0.x), unpackHalf2x16(u0.y));               \
+        vec4 wb = vec4(unpackHalf2x16(u0.z), unpackHalf2x16(u0.w));               \
+        vec4 wc = vec4(unpackHalf2x16(u1.x), unpackHalf2x16(u1.y));               \
+        vec4 wd = vec4(unpackHalf2x16(u1.z), unpackHalf2x16(u1.w));               \
+        acc = fma(vec4(x_v.x), wa, acc);                                          \
+        acc = fma(vec4(x_v.y), wb, acc);                                          \
+        acc = fma(vec4(x_v.z), wc, acc);                                          \
+        acc = fma(vec4(x_v.w), wd, acc);                                          \
+    }
+
+void main() {
+    uint tx = gl_LocalInvocationID.x;
+    uint ty = gl_LocalInvocationID.y;
+    uint phase = gl_WorkGroupID.z;
+    if (phase >= pc.stride) return;
+
+    uint q_wg = gl_WorkGroupID.x * (WG_X * TILE_T);
+    uint co4_wg = gl_WorkGroupID.y * (WG_Y * TILE_CO);
+
+    uint co4_a = co4_wg + ty * TILE_CO;
+    if (co4_a >= pc.co4_cnt) return;
+    uint co4_b = co4_a + 1u;
+    bool has_b = (TILE_CO >= 2u) && (co4_b < pc.co4_cnt);
+
+    uint q0 = q_wg + tx;
+    uint q1 = q0 + WG_X;
+    uint q2 = q1 + WG_X;
+    uint q3 = q2 + WG_X;
+
+    vec4 acc0a = vec4(0.0), acc1a = vec4(0.0), acc2a = vec4(0.0), acc3a = vec4(0.0);
+    vec4 acc0b = vec4(0.0), acc1b = vec4(0.0), acc2b = vec4(0.0), acc3b = vec4(0.0);
+
+    int t_in_i = int(pc.t_in);
+    uint ci8_cnt = pc.ci4_cnt >> 1u;
+    uint co4_cnt = pc.co4_cnt;
+    uint w_co_stride = pc.ci4_cnt * 2u;
+    uint stride = pc.stride;
+    int w_off_i = int(pc.w_off);
+
+    for (uint k = phase; k < pc.kernel; k += stride) {
+        int j = int(k / stride);
+        int ti0 = int(q0) - j;
+        int ti1 = int(q1) - j;
+        int ti2 = int(q2) - j;
+        int ti3 = int(q3) - j;
+        bool v0 = (ti0 >= 0) && (ti0 < t_in_i);
+        bool v1 = (ti1 >= 0) && (ti1 < t_in_i);
+        bool v2 = (ti2 >= 0) && (ti2 < t_in_i);
+        bool v3 = (ti3 >= 0) && (ti3 < t_in_i);
+        int xb0 = v0 ? (ti0 * int(ci8_cnt)) : 0;
+        int xb1 = v1 ? (ti1 * int(ci8_cnt)) : 0;
+        int xb2 = v2 ? (ti2 * int(ci8_cnt)) : 0;
+        int xb3 = v3 ? (ti3 * int(ci8_cnt)) : 0;
+
+        int wa_base = w_off_i + int((k * co4_cnt + co4_a) * w_co_stride);
+        int wb_base = w_off_i + int((k * co4_cnt + co4_b) * w_co_stride);
+
+        for (uint ci8 = 0u; ci8 < ci8_cnt; ++ci8) {
+            int ci8_i = int(ci8);
+            vec4 x0_0, x0_1, x1_0, x1_1, x2_0, x2_1, x3_0, x3_1;
+            if (ACT_FP16 != 0u) {
+                uvec4 ux0 = v0 ? texelFetch(x_utex, xb0 + ci8_i) : uvec4(0u);
+                uvec4 ux1 = v1 ? texelFetch(x_utex, xb1 + ci8_i) : uvec4(0u);
+                uvec4 ux2 = v2 ? texelFetch(x_utex, xb2 + ci8_i) : uvec4(0u);
+                uvec4 ux3 = v3 ? texelFetch(x_utex, xb3 + ci8_i) : uvec4(0u);
+                x0_0 = vec4(unpackHalf2x16(ux0.x), unpackHalf2x16(ux0.y));
+                x0_1 = vec4(unpackHalf2x16(ux0.z), unpackHalf2x16(ux0.w));
+                x1_0 = vec4(unpackHalf2x16(ux1.x), unpackHalf2x16(ux1.y));
+                x1_1 = vec4(unpackHalf2x16(ux1.z), unpackHalf2x16(ux1.w));
+                x2_0 = vec4(unpackHalf2x16(ux2.x), unpackHalf2x16(ux2.y));
+                x2_1 = vec4(unpackHalf2x16(ux2.z), unpackHalf2x16(ux2.w));
+                x3_0 = vec4(unpackHalf2x16(ux3.x), unpackHalf2x16(ux3.y));
+                x3_1 = vec4(unpackHalf2x16(ux3.z), unpackHalf2x16(ux3.w));
+            } else {
+                int x_i = ci8_i * 2;
+                x0_0 = v0 ? texelFetch(x_tex, xb0 * 2 + x_i + 0) : vec4(0.0);
+                x0_1 = v0 ? texelFetch(x_tex, xb0 * 2 + x_i + 1) : vec4(0.0);
+                x1_0 = v1 ? texelFetch(x_tex, xb1 * 2 + x_i + 0) : vec4(0.0);
+                x1_1 = v1 ? texelFetch(x_tex, xb1 * 2 + x_i + 1) : vec4(0.0);
+                x2_0 = v2 ? texelFetch(x_tex, xb2 * 2 + x_i + 0) : vec4(0.0);
+                x2_1 = v2 ? texelFetch(x_tex, xb2 * 2 + x_i + 1) : vec4(0.0);
+                x3_0 = v3 ? texelFetch(x_tex, xb3 * 2 + x_i + 0) : vec4(0.0);
+                x3_1 = v3 ? texelFetch(x_tex, xb3 * 2 + x_i + 1) : vec4(0.0);
+            }
+
+            int wo_a = wa_base + ci8_i * 4;
+            uvec4 ua0 = texelFetch(w_utex, wo_a + 0);
+            uvec4 ua1 = texelFetch(w_utex, wo_a + 1);
+            uvec4 ua2 = texelFetch(w_utex, wo_a + 2);
+            uvec4 ua3 = texelFetch(w_utex, wo_a + 3);
+            MAC_W_PAIR(acc0a, x0_0, ua0, ua1);
+            MAC_W_PAIR(acc0a, x0_1, ua2, ua3);
+            MAC_W_PAIR(acc1a, x1_0, ua0, ua1);
+            MAC_W_PAIR(acc1a, x1_1, ua2, ua3);
+            MAC_W_PAIR(acc2a, x2_0, ua0, ua1);
+            MAC_W_PAIR(acc2a, x2_1, ua2, ua3);
+            MAC_W_PAIR(acc3a, x3_0, ua0, ua1);
+            MAC_W_PAIR(acc3a, x3_1, ua2, ua3);
+
+            if (TILE_CO >= 2u && has_b) {
+                int wo_b = wb_base + ci8_i * 4;
+                uvec4 ub0 = texelFetch(w_utex, wo_b + 0);
+                uvec4 ub1 = texelFetch(w_utex, wo_b + 1);
+                uvec4 ub2 = texelFetch(w_utex, wo_b + 2);
+                uvec4 ub3 = texelFetch(w_utex, wo_b + 3);
+                MAC_W_PAIR(acc0b, x0_0, ub0, ub1);
+                MAC_W_PAIR(acc0b, x0_1, ub2, ub3);
+                MAC_W_PAIR(acc1b, x1_0, ub0, ub1);
+                MAC_W_PAIR(acc1b, x1_1, ub2, ub3);
+                MAC_W_PAIR(acc2b, x2_0, ub0, ub1);
+                MAC_W_PAIR(acc2b, x2_1, ub2, ub3);
+                MAC_W_PAIR(acc3b, x3_0, ub0, ub1);
+                MAC_W_PAIR(acc3b, x3_1, ub2, ub3);
+            }
+        }
+    }
+
+    int pad_i = int(pc.padding);
+    bool has_bias = (pc.flags & 1u) != 0u;
+    bool add_y = (pc.flags & 2u) != 0u;
+    vec4 bias_a = load_bias(co4_a, has_bias);
+    store_out(int(q0 * stride + phase) - pad_i, co4_a, acc0a, bias_a, has_bias, add_y);
+    store_out(int(q1 * stride + phase) - pad_i, co4_a, acc1a, bias_a, has_bias, add_y);
+    store_out(int(q2 * stride + phase) - pad_i, co4_a, acc2a, bias_a, has_bias, add_y);
+    store_out(int(q3 * stride + phase) - pad_i, co4_a, acc3a, bias_a, has_bias, add_y);
+    if (TILE_CO >= 2u && has_b) {
+        vec4 bias_b = load_bias(co4_b, has_bias);
+        store_out(int(q0 * stride + phase) - pad_i, co4_b, acc0b, bias_b, has_bias, add_y);
+        store_out(int(q1 * stride + phase) - pad_i, co4_b, acc1b, bias_b, has_bias, add_y);
+        store_out(int(q2 * stride + phase) - pad_i, co4_b, acc2b, bias_b, has_bias, add_y);
+        store_out(int(q3 * stride + phase) - pad_i, co4_b, acc3b, bias_b, has_bias, add_y);
+    }
+}

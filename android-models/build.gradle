@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT
+// Adapted from Roar (MIT)
+
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+plugins {
+  id 'com.android.library'
+  id 'maven-publish'
+}
+
+if (extensions.findByName('kotlin') == null) {
+  apply plugin: 'org.jetbrains.kotlin.android'
+}
+
+def sirenRepoRoot = projectDir.parentFile
+
+def sirenVersionProp = (providers.gradleProperty("sirenVersion").orNull ?: "").trim()
+def sirenRawVersion = sirenVersionProp
+if (!sirenRawVersion) {
+  def cargoToml = new File(sirenRepoRoot, "Cargo.toml")
+  if (cargoToml.isFile()) {
+    def m = (cargoToml.getText("UTF-8") =~ /(?m)^\s*version\s*=\s*"([^"]+)"/)
+    if (m.find()) {
+      sirenRawVersion = m.group(1).trim()
+    }
+  }
+}
+if (!sirenRawVersion) {
+  sirenRawVersion = "0.1.0"
+}
+def sirenVersion = sirenRawVersion.startsWith("v") ? sirenRawVersion.substring(1) : sirenRawVersion
+if (!(sirenVersion ==~ /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/)) {
+  throw new GradleException("siren: invalid version '${sirenRawVersion}' (expected valid semver).")
+}
+
+group = "dev.azaeldrm.siren"
+version = sirenVersion
+
+def sirenHostLibSpec = (providers.gradleProperty("siren.native.library").orNull
+  ?: System.getProperty("siren.native.library") ?: "").trim()
+
+File resolveHostLib(File base, String spec) {
+  if (!spec) return new File(base, "target/debug/libsiren.so")
+  def f = new File(spec)
+  return f.isAbsolute() ? f : new File(base, spec)
+}
+
+def sirenHostLibFile = resolveHostLib(sirenRepoRoot, sirenHostLibSpec)
+
+abstract class StageSirenModelsAttributionTask extends DefaultTask {
+  @InputFiles
+  @PathSensitive(PathSensitivity.NAME_ONLY)
+  abstract ConfigurableFileCollection getAttributionFiles()
+
+  @OutputDirectory
+  abstract DirectoryProperty getOutputDir()
+
+  @TaskAction
+  void stage() {
+    def outRoot = outputDir.get().asFile
+    if (outRoot.exists()) {
+      outRoot.deleteDir()
+    }
+    def metaDir = new File(outRoot, "META-INF/siren-models")
+    metaDir.mkdirs()
+    attributionFiles.files.each { src ->
+      if (!src.isFile()) {
+        throw new GradleException("siren: missing attribution file: ${src.absolutePath}")
+      }
+      Files.copy(src.toPath(), new File(metaDir, src.name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+  }
+}
+
+android {
+  namespace 'dev.azaeldrm.siren.models'
+  compileSdk (rootProject.findProperty('compileSdkVersion')?.toString()?.toInteger() ?: 36)
+
+  defaultConfig {
+    minSdk 31
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  testOptions {
+    unitTests {
+      returnDefaultValues = true
+      all { testTask ->
+        testTask.systemProperty "siren.native.library", sirenHostLibFile.absolutePath
+        testTask.testLogging {
+          events "passed", "skipped", "failed"
+          exceptionFormat "full"
+          showStandardStreams = false
+        }
+      }
+    }
+  }
+
+  publishing {
+    singleVariant('release') {}
+  }
+}
+
+androidComponents {
+  onVariants(selector().all()) { variant ->
+    def suffix = variant.name.substring(0, 1).toUpperCase(Locale.ROOT) + variant.name.substring(1)
+    def attrTask = tasks.register("stageSirenModelsAttribution${suffix}", StageSirenModelsAttributionTask) { task ->
+      task.attributionFiles.from(
+        new File(sirenRepoRoot, "LICENSE"),
+        new File(sirenRepoRoot, "NOTICE"),
+        new File(sirenRepoRoot, "LICENSES.md"),
+      )
+    }
+    variant.sources.resources.addGeneratedSourceDirectory(attrTask) { it.outputDir }
+  }
+}
+
+afterEvaluate {
+  publishing {
+    publications {
+      release(MavenPublication) {
+        from components.release
+        groupId = 'dev.azaeldrm.siren'
+        artifactId = 'siren-android-models'
+        version = project.version.toString()
+
+        pom {
+          name = 'Siren Android Models'
+          description = 'Optional catalog and verified HTTPS model downloader for Siren Android.'
+          licenses {
+            license {
+              name = 'MIT License'
+              url = 'https://opensource.org/licenses/MIT'
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+dependencies {
+  compileOnly 'dev.azaeldrm.siren:siren-android-core'
+  testImplementation 'dev.azaeldrm.siren:siren-android-core'
+  testImplementation 'junit:junit:4.13.2'
+}

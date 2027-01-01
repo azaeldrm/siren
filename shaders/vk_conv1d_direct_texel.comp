@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: MIT
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// Adreno-tuned direct implicit Conv1d via uniform texel buffers (samplerBuffer + texelFetch)
+// to hit Adreno L1 texture cache with hardware FP16->FP32 conversion.
+// Activation layout: TC4 = [T, C/4].
+// Weight layout: [K, C_out/4, C_in/4, 4] of R16G16B16A16_SFLOAT texels.
+//
+// Specialization constants:
+//   0: TILE_CO  (1 = 4 out ch/thread, 2 = 8 out ch/thread)
+//   1: ACC_FP16 (0 = pure FP32 FMA acc, 1 = FP16 f16vec4 FMA flushed to FP32 every 4 ci4 steps)
+//   2: ACT_FP16 (1 = f16vec4 Y / R16G16B16A16_SFLOAT X, 0 = vec4 FP32 Y / R32G32B32A32_SFLOAT X)
+//   3: WG_X     (default 16)
+//   4: WG_Y     (default 4)
+
+layout(constant_id = 0) const uint TILE_CO = 1u;
+layout(constant_id = 1) const uint ACC_FP16 = 0u;
+layout(constant_id = 2) const uint ACT_FP16 = 1u;
+layout(constant_id = 3) const uint WG_X = 16u;
+layout(constant_id = 4) const uint WG_Y = 4u;
+
+layout(local_size_x_id = 3, local_size_y_id = 4, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform samplerBuffer w_tex;
+layout(set = 0, binding = 1) uniform samplerBuffer x_tex;
+layout(std430, set = 0, binding = 2) readonly buffer BBuf { float b_buf[]; };
+layout(std430, set = 0, binding = 3) buffer Y16Buf        { f16vec4 y16_buf[]; };
+layout(std430, set = 0, binding = 4) buffer Y32Buf        { vec4 y32_buf[]; };
+
+layout(push_constant) uniform Push {
+    uint t_in;
+    uint t_out;
+    uint ci4_cnt;
+    uint co4_cnt;
+    uint kernel;
+    uint stride;
+    uint padding;
+    uint dilation;
+    uint flags; // bit 0 = bias, bit 1 = add_y residual
+    uint w_off; // f16vec4 texel offset into w_tex
+    uint b_off; // float offset into b_buf
+} pc;
+
+void store_out(uint t, uint co4, vec4 v, vec4 bias, bool has_bias, bool add_y) {
+    if (t >= pc.t_out) return;
+    if (has_bias) v += bias;
+    uint idx = t * pc.co4_cnt + co4;
+    if (ACT_FP16 != 0u) {
+        if (add_y) v += vec4(y16_buf[idx]);
+        y16_buf[idx] = f16vec4(clamp(v, vec4(-65504.0), vec4(65504.0)));
+    } else {
+        if (add_y) v += y32_buf[idx];
+        y32_buf[idx] = v;
+    }
+}
+
+vec4 load_bias(uint co4, bool has_bias) {
+    if (!has_bias) return vec4(0.0);
+    uint b0 = pc.b_off + co4 * 4u;
+    return vec4(b_buf[b0 + 0u], b_buf[b0 + 1u], b_buf[b0 + 2u], b_buf[b0 + 3u]);
+}
+
+void main() {
+    uint tx = gl_LocalInvocationID.x;
+    uint ty = gl_LocalInvocationID.y;
+
+    uint t_wg = gl_WorkGroupID.x * (WG_X * 4u);
+    uint co4_wg = gl_WorkGroupID.y * (WG_Y * TILE_CO);
+
+    uint co4_a = co4_wg + ty * TILE_CO;
+    if (co4_a >= pc.co4_cnt) return;
+    uint co4_b = co4_a + 1u;
+    bool has_b = (TILE_CO == 2u) && (co4_b < pc.co4_cnt);
+
+    uint t0 = t_wg + tx;
+    uint t1 = t0 + WG_X;
+    uint t2 = t1 + WG_X;
+    uint t3 = t2 + WG_X;
+
+    vec4 acc0a = vec4(0.0);
+    vec4 acc1a = vec4(0.0);
+    vec4 acc2a = vec4(0.0);
+    vec4 acc3a = vec4(0.0);
+    vec4 acc0b = vec4(0.0);
+    vec4 acc1b = vec4(0.0);
+    vec4 acc2b = vec4(0.0);
+    vec4 acc3b = vec4(0.0);
+
+    int t_in_i = int(pc.t_in);
+    int dil_i = int(pc.dilation);
+    int pad_i = int(pc.padding);
+    int stride_i = int(pc.stride);
+    uint ci4_cnt = pc.ci4_cnt;
+    uint co4_cnt = pc.co4_cnt;
+
+    for (uint k = 0u; k < pc.kernel; ++k) {
+        int k_off = int(k) * dil_i - pad_i;
+        int ti0 = int(t0) * stride_i + k_off;
+        int ti1 = int(t1) * stride_i + k_off;
+        int ti2 = int(t2) * stride_i + k_off;
+        int ti3 = int(t3) * stride_i + k_off;
+
+        bool v0 = (ti0 >= 0) && (ti0 < t_in_i);
+        bool v1 = (ti1 >= 0) && (ti1 < t_in_i);
+        bool v2 = (ti2 >= 0) && (ti2 < t_in_i);
+        bool v3 = (ti3 >= 0) && (ti3 < t_in_i);
+
+        int xb0 = v0 ? (ti0 * int(ci4_cnt)) : 0;
+        int xb1 = v1 ? (ti1 * int(ci4_cnt)) : 0;
+        int xb2 = v2 ? (ti2 * int(ci4_cnt)) : 0;
+        int xb3 = v3 ? (ti3 * int(ci4_cnt)) : 0;
+
+        int wa_base = int(pc.w_off + (k * co4_cnt + co4_a) * ci4_cnt * 4u);
+        int wb_base = int(pc.w_off + (k * co4_cnt + co4_b) * ci4_cnt * 4u);
+
+        if (ACC_FP16 != 0u) {
+            for (uint ci4_blk = 0u; ci4_blk < ci4_cnt; ci4_blk += 4u) {
+                uint ci4_end = min(ci4_blk + 4u, ci4_cnt);
+                f16vec4 p0a = f16vec4(0.0);
+                f16vec4 p1a = f16vec4(0.0);
+                f16vec4 p2a = f16vec4(0.0);
+                f16vec4 p3a = f16vec4(0.0);
+                f16vec4 p0b = f16vec4(0.0);
+                f16vec4 p1b = f16vec4(0.0);
+                f16vec4 p2b = f16vec4(0.0);
+                f16vec4 p3b = f16vec4(0.0);
+
+                for (uint ci4 = ci4_blk; ci4 < ci4_end; ++ci4) {
+                    int ci4_i = int(ci4);
+                    f16vec4 x0 = v0 ? f16vec4(texelFetch(x_tex, xb0 + ci4_i)) : f16vec4(0.0);
+                    f16vec4 x1 = v1 ? f16vec4(texelFetch(x_tex, xb1 + ci4_i)) : f16vec4(0.0);
+                    f16vec4 x2 = v2 ? f16vec4(texelFetch(x_tex, xb2 + ci4_i)) : f16vec4(0.0);
+                    f16vec4 x3 = v3 ? f16vec4(texelFetch(x_tex, xb3 + ci4_i)) : f16vec4(0.0);
+
+                    int wo_a = wa_base + ci4_i * 4;
+                    f16vec4 w0a = f16vec4(texelFetch(w_tex, wo_a + 0));
+                    f16vec4 w1a = f16vec4(texelFetch(w_tex, wo_a + 1));
+                    f16vec4 w2a = f16vec4(texelFetch(w_tex, wo_a + 2));
+                    f16vec4 w3a = f16vec4(texelFetch(w_tex, wo_a + 3));
+
+                    p0a = fma(f16vec4(x0.x), w0a, p0a);
+                    p0a = fma(f16vec4(x0.y), w1a, p0a);
+                    p0a = fma(f16vec4(x0.z), w2a, p0a);
+                    p0a = fma(f16vec4(x0.w), w3a, p0a);
+
+                    p1a = fma(f16vec4(x1.x), w0a, p1a);
+                    p1a = fma(f16vec4(x1.y), w1a, p1a);
+                    p1a = fma(f16vec4(x1.z), w2a, p1a);
+                    p1a = fma(f16vec4(x1.w), w3a, p1a);
+
+                    p2a = fma(f16vec4(x2.x), w0a, p2a);
+                    p2a = fma(f16vec4(x2.y), w1a, p2a);
+                    p2a = fma(f16vec4(x2.z), w2a, p2a);
+                    p2a = fma(f16vec4(x2.w), w3a, p2a);
+
+                    p3a = fma(f16vec4(x3.x), w0a, p3a);
+                    p3a = fma(f16vec4(x3.y), w1a, p3a);
+                    p3a = fma(f16vec4(x3.z), w2a, p3a);
+                    p3a = fma(f16vec4(x3.w), w3a, p3a);
+
+                    if (TILE_CO == 2u && has_b) {
+                        int wo_b = wb_base + ci4_i * 4;
+                        f16vec4 w0b = f16vec4(texelFetch(w_tex, wo_b + 0));
+                        f16vec4 w1b = f16vec4(texelFetch(w_tex, wo_b + 1));
+                        f16vec4 w2b = f16vec4(texelFetch(w_tex, wo_b + 2));
+                        f16vec4 w3b = f16vec4(texelFetch(w_tex, wo_b + 3));
+
+                        p0b = fma(f16vec4(x0.x), w0b, p0b);
+                        p0b = fma(f16vec4(x0.y), w1b, p0b);
+                        p0b = fma(f16vec4(x0.z), w2b, p0b);
+                        p0b = fma(f16vec4(x0.w), w3b, p0b);
+
+                        p1b = fma(f16vec4(x1.x), w0b, p1b);
+                        p1b = fma(f16vec4(x1.y), w1b, p1b);
+                        p1b = fma(f16vec4(x1.z), w2b, p1b);
+                        p1b = fma(f16vec4(x1.w), w3b, p1b);
+
+                        p2b = fma(f16vec4(x2.x), w0b, p2b);
+                        p2b = fma(f16vec4(x2.y), w1b, p2b);
+                        p2b = fma(f16vec4(x2.z), w2b, p2b);
+                        p2b = fma(f16vec4(x2.w), w3b, p2b);
+
+                        p3b = fma(f16vec4(x3.x), w0b, p3b);
+                        p3b = fma(f16vec4(x3.y), w1b, p3b);
+                        p3b = fma(f16vec4(x3.z), w2b, p3b);
+                        p3b = fma(f16vec4(x3.w), w3b, p3b);
+                    }
+                }
+
+                acc0a += vec4(p0a);
+                acc1a += vec4(p1a);
+                acc2a += vec4(p2a);
+                acc3a += vec4(p3a);
+                if (TILE_CO == 2u && has_b) {
+                    acc0b += vec4(p0b);
+                    acc1b += vec4(p1b);
+                    acc2b += vec4(p2b);
+                    acc3b += vec4(p3b);
+                }
+            }
+        } else {
+            for (uint ci4 = 0u; ci4 < ci4_cnt; ++ci4) {
+                int ci4_i = int(ci4);
+                vec4 x0 = v0 ? texelFetch(x_tex, xb0 + ci4_i) : vec4(0.0);
+                vec4 x1 = v1 ? texelFetch(x_tex, xb1 + ci4_i) : vec4(0.0);
+                vec4 x2 = v2 ? texelFetch(x_tex, xb2 + ci4_i) : vec4(0.0);
+                vec4 x3 = v3 ? texelFetch(x_tex, xb3 + ci4_i) : vec4(0.0);
+
+                int wo_a = wa_base + ci4_i * 4;
+                vec4 w0a = texelFetch(w_tex, wo_a + 0);
+                vec4 w1a = texelFetch(w_tex, wo_a + 1);
+                vec4 w2a = texelFetch(w_tex, wo_a + 2);
+                vec4 w3a = texelFetch(w_tex, wo_a + 3);
+
+                acc0a = fma(vec4(x0.x), w0a, acc0a);
+                acc0a = fma(vec4(x0.y), w1a, acc0a);
+                acc0a = fma(vec4(x0.z), w2a, acc0a);
+                acc0a = fma(vec4(x0.w), w3a, acc0a);
+
+                acc1a = fma(vec4(x1.x), w0a, acc1a);
+                acc1a = fma(vec4(x1.y), w1a, acc1a);
+                acc1a = fma(vec4(x1.z), w2a, acc1a);
+                acc1a = fma(vec4(x1.w), w3a, acc1a);
+
+                acc2a = fma(vec4(x2.x), w0a, acc2a);
+                acc2a = fma(vec4(x2.y), w1a, acc2a);
+                acc2a = fma(vec4(x2.z), w2a, acc2a);
+                acc2a = fma(vec4(x2.w), w3a, acc2a);
+
+                acc3a = fma(vec4(x3.x), w0a, acc3a);
+                acc3a = fma(vec4(x3.y), w1a, acc3a);
+                acc3a = fma(vec4(x3.z), w2a, acc3a);
+                acc3a = fma(vec4(x3.w), w3a, acc3a);
+
+                if (TILE_CO == 2u && has_b) {
+                    int wo_b = wb_base + ci4_i * 4;
+                    vec4 w0b = texelFetch(w_tex, wo_b + 0);
+                    vec4 w1b = texelFetch(w_tex, wo_b + 1);
+                    vec4 w2b = texelFetch(w_tex, wo_b + 2);
+                    vec4 w3b = texelFetch(w_tex, wo_b + 3);
+
+                    acc0b = fma(vec4(x0.x), w0b, acc0b);
+                    acc0b = fma(vec4(x0.y), w1b, acc0b);
+                    acc0b = fma(vec4(x0.z), w2b, acc0b);
+                    acc0b = fma(vec4(x0.w), w3b, acc0b);
+
+                    acc1b = fma(vec4(x1.x), w0b, acc1b);
+                    acc1b = fma(vec4(x1.y), w1b, acc1b);
+                    acc1b = fma(vec4(x1.z), w2b, acc1b);
+                    acc1b = fma(vec4(x1.w), w3b, acc1b);
+
+                    acc2b = fma(vec4(x2.x), w0b, acc2b);
+                    acc2b = fma(vec4(x2.y), w1b, acc2b);
+                    acc2b = fma(vec4(x2.z), w2b, acc2b);
+                    acc2b = fma(vec4(x2.w), w3b, acc2b);
+
+                    acc3b = fma(vec4(x3.x), w0b, acc3b);
+                    acc3b = fma(vec4(x3.y), w1b, acc3b);
+                    acc3b = fma(vec4(x3.z), w2b, acc3b);
+                    acc3b = fma(vec4(x3.w), w3b, acc3b);
+                }
+            }
+        }
+    }
+
+    bool has_bias = (pc.flags & 1u) != 0u;
+    bool add_y = (pc.flags & 2u) != 0u;
+    vec4 bias_a = load_bias(co4_a, has_bias);
+    store_out(t0, co4_a, acc0a, bias_a, has_bias, add_y);
+    store_out(t1, co4_a, acc1a, bias_a, has_bias, add_y);
+    store_out(t2, co4_a, acc2a, bias_a, has_bias, add_y);
+    store_out(t3, co4_a, acc3a, bias_a, has_bias, add_y);
+
+    if (TILE_CO == 2u && has_b) {
+        vec4 bias_b = load_bias(co4_b, has_bias);
+        store_out(t0, co4_b, acc0b, bias_b, has_bias, add_y);
+        store_out(t1, co4_b, acc1b, bias_b, has_bias, add_y);
+        store_out(t2, co4_b, acc2b, bias_b, has_bias, add_y);
+        store_out(t3, co4_b, acc3b, bias_b, has_bias, add_y);
+    }
+}

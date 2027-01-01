@@ -1,0 +1,19 @@
+required-version = "==0.17.8"
+target-version = "py310"
+line-length = 120
+include = [
+    "scripts/**/*.py",
+    "dsp/*.py",
+    "models/**/*.py",
+]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "RUF"]
+ignore = ["E501", "RUF001", "RUF005", "SIM108"]
+
+[lint.isort]
+known-first-party = ["scripts"]
+
+[lint.per-file-ignores]
+# Temporary: remove once models/kokoro/convert.py is updated (today's 4 zip() findings).
+"models/kokoro/convert.py" = ["B905"]

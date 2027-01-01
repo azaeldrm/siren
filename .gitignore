@@ -1,0 +1,41 @@
+# Build outputs
+target/
+build/
+build-*/
+.cxx/
+.gradle/
+.kotlin/
+dist/
+out/
+
+# Local workspace and scratch files
+.local/
+.toolchain/
+*.local
+
+# Android packages and signing keys
+*.apk
+*.aab
+*.aar
+*.jks
+*.keystore
+*.p12
+
+# Models and audio artifacts
+*.gguf
+*.safetensors
+*.onnx
+*.wav
+*.mp3
+*.pcm
+
+# Python and editor artifacts
+__pycache__/
+*.pyc
+*.swp
+
+# Environment and OS files
+.env
+.env.*
+!.env.example
+.DS_Store

@@ -1,0 +1,14 @@
+[package]
+name = "siren-vulkan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+siren-core = { path = "../siren-core" }
+
+[dev-dependencies]
+siren-cpu = { path = "../siren-cpu" }
+
+[lints]
+workspace = true

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: MIT
+// Adapted from Roar (MIT)
+
+pluginManagement {
+  repositories {
+    google()
+    mavenCentral()
+    gradlePluginPortal()
+  }
+  resolutionStrategy {
+    eachPlugin {
+      if (requested.id.id == "com.android.library") {
+        useModule("com.android.tools.build:gradle:9.2.1")
+      } else if (requested.id.id == "org.jetbrains.kotlin.android") {
+        useModule("org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.20")
+      }
+    }
+  }
+}
+
+dependencyResolutionManagement {
+  repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+  repositories {
+    google()
+    mavenCentral()
+  }
+}
+
+rootProject.name = "siren-android-models"
+
+includeBuild("../android-core")

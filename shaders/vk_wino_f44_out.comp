@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+// 1D Winograd F(4, 4) output transform (FP32 algebra, Cook-Toom N=7 points -> m=4 outputs).
+// Reads M[7, total_tiles, C_out/4], adds bias at b_off, writes Y[T_out, C_out/4] (f16vec4).
+//
+// Specialization constant:
+//   0: IO_FP16 (0 = FP32 M buffer, 1 = FP16 M buffer; transform math is ALWAYS FP32)
+
+layout(constant_id = 0) const uint IO_FP16 = 0u;
+layout(local_size_x = 32, local_size_y = 4, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer M32Buf   { vec4 m32_buf[]; };
+layout(std430, set = 0, binding = 1) readonly buffer M16Buf   { f16vec4 m16_buf[]; };
+layout(std430, set = 0, binding = 2) readonly buffer MatBuf   { float mat_buf[]; };
+layout(std430, set = 0, binding = 3) readonly buffer BBuf     { float b_buf[]; };
+layout(std430, set = 0, binding = 4) buffer Y16Buf            { f16vec4 y16_buf[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Res16Buf { f16vec4 res16_buf[]; };
+
+layout(push_constant) uniform Push {
+    uint t_out;
+    uint co4_cnt;
+    uint dilation;
+    uint tiles_per_stream;
+    uint tiles_stride;
+    uint total_tiles;
+    uint flags; // bit 0 = bias, bit 1 = add_y (in-place), bit 2 = add_res (out-of-place + out_scale)
+    uint b_off; // bias offset in float elements
+    float out_scale;
+} pc;
+
+void main() {
+    uint co4 = gl_GlobalInvocationID.x;
+    uint tile_global = gl_GlobalInvocationID.y;
+    if (co4 >= pc.co4_cnt || tile_global >= pc.total_tiles) return;
+
+    uint r = tile_global / pc.tiles_stride;
+    uint local_t = tile_global - r * pc.tiles_stride;
+    if (local_t >= pc.tiles_per_stream) return;
+
+    uint co4_cnt = pc.co4_cnt;
+    uint pt_stride = pc.total_tiles * co4_cnt;
+    uint in_base = tile_global * co4_cnt + co4;
+    vec4 mv[7];
+    for (uint pt = 0u; pt < 7u; ++pt) {
+        uint idx = pt * pt_stride + in_base;
+        mv[pt] = (IO_FP16 != 0u) ? vec4(m16_buf[idx]) : m32_buf[idx];
+    }
+
+    bool has_bias = (pc.flags & 1u) != 0u;
+    bool add_y = (pc.flags & 2u) != 0u;
+    bool add_res = (pc.flags & 4u) != 0u;
+    vec4 bias = vec4(0.0);
+    if (has_bias) {
+        uint b0 = pc.b_off + co4 * 4u;
+        bias = vec4(b_buf[b0 + 0u], b_buf[b0 + 1u], b_buf[b0 + 2u], b_buf[b0 + 3u]);
+    }
+
+    // A^T (4 x 7) starts at mat_buf[49].
+    uint at_base = 49u;
+    uint dil = pc.dilation;
+    uint t_base = r + local_t * 4u * dil;
+    for (uint o = 0u; o < 4u; ++o) {
+        uint t_out = t_base + o * dil;
+        if (t_out >= pc.t_out) break;
+        uint row = at_base + o * 7u;
+        vec4 acc = bias;
+        acc = fma(vec4(mat_buf[row + 0u]), mv[0], acc);
+        acc = fma(vec4(mat_buf[row + 1u]), mv[1], acc);
+        acc = fma(vec4(mat_buf[row + 2u]), mv[2], acc);
+        acc = fma(vec4(mat_buf[row + 3u]), mv[3], acc);
+        acc = fma(vec4(mat_buf[row + 4u]), mv[4], acc);
+        acc = fma(vec4(mat_buf[row + 5u]), mv[5], acc);
+        acc = fma(vec4(mat_buf[row + 6u]), mv[6], acc);
+        uint out_idx = t_out * co4_cnt + co4;
+        if (add_res) {
+            acc = (acc + vec4(res16_buf[out_idx])) * pc.out_scale;
+        } else if (add_y) {
+            acc += vec4(y16_buf[out_idx]);
+        }
+        y16_buf[out_idx] = f16vec4(clamp(acc, vec4(-65504.0), vec4(65504.0)));
+    }
+}

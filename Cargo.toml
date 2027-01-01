@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/siren-core",
+    "crates/siren-cpu",
+    "crates/siren-engine",
+    "crates/siren-families",
+    "crates/siren-hexagon",
+    "crates/siren-vulkan",
+    "crates/siren-abi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+type_complexity = "allow"
+
+[profile.dev.package.siren-core]
+# Optimize text/G2P, CPU math, family inference, and DSP host-sim loops in dev/test builds
+# (debug assertions and overflow checks remain enabled) so scripts/check.sh finishes quickly.
+opt-level = 2
+
+[profile.dev.package.siren-cpu]
+opt-level = 2
+
+[profile.dev.package.siren-families]
+opt-level = 2
+
+[profile.dev.package.siren-hexagon]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Keep default unwinding panic strategy so C ABI `catch_unwind` catches Rust
+# panics in release builds instead of aborting across the FFI boundary.
+panic = "unwind"

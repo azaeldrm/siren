@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "id": "soprano-1.1-80m",
+  "family": "soprano",
+  "name": "Soprano 1.1 80M",
+  "languages": ["en-US"],
+  "license": "Apache-2.0",
+  "default_voice": "default",
+  "published": true,
+  "files": {
+    "backbone": {
+      "path": "Soprano-1.1-80M-Q8_0.gguf",
+      "size": 84921216,
+      "sha256": "749b45e4cfecdde096d15def0ad9311453dcaff2ad44685278281e1d0d48bb2a"
+    },
+    "decoder": {
+      "path": "mmproj-Soprano-1.1-80M-F16.gguf",
+      "size": 60821216,
+      "sha256": "6ffe378cf5a89512bcd78d87f1b0bbcc95f76afdddaab44896bc11f144c08286"
+    }
+  },
+  "voices": [
+    { "id": "default", "name": "Default", "language": "en-US" }
+  ]
+}

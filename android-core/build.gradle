@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: MIT
+// Adapted from Roar (MIT)
+
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.Locale
+
+plugins {
+  id 'com.android.library'
+  id 'maven-publish'
+}
+
+if (extensions.findByName('kotlin') == null) {
+  apply plugin: 'org.jetbrains.kotlin.android'
+}
+
+def sirenRepoRoot = projectDir.parentFile
+
+def sirenVersionProp = (providers.gradleProperty("sirenVersion").orNull ?: "").trim()
+def sirenRawVersion = sirenVersionProp
+if (!sirenRawVersion) {
+  def cargoToml = new File(sirenRepoRoot, "Cargo.toml")
+  if (cargoToml.isFile()) {
+    def m = (cargoToml.getText("UTF-8") =~ /(?m)^\s*version\s*=\s*"([^"]+)"/)
+    if (m.find()) {
+      sirenRawVersion = m.group(1).trim()
+    }
+  }
+}
+if (!sirenRawVersion) {
+  sirenRawVersion = "0.1.0"
+}
+def sirenVersion = sirenRawVersion.startsWith("v") ? sirenRawVersion.substring(1) : sirenRawVersion
+if (!(sirenVersion ==~ /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/)) {
+  throw new GradleException("siren: invalid version '${sirenRawVersion}' (expected valid semver).")
+}
+
+group = "dev.azaeldrm.siren"
+version = sirenVersion
+
+def sirenHexagonEnabled = !((providers.gradleProperty("sirenHexagon").orNull ?: "true").trim().equalsIgnoreCase("false"))
+def sirenNativeLibSpec = (providers.gradleProperty("sirenNativeLib").orNull ?: "").trim()
+def sirenDspLibSpec = (providers.gradleProperty("sirenDspLib").orNull ?: "").trim()
+def sirenHostLibSpec = (providers.gradleProperty("siren.native.library").orNull
+  ?: System.getProperty("siren.native.library") ?: "").trim()
+
+File resolvePath(File base, String spec, File fallback) {
+  if (!spec) return fallback
+  def f = new File(spec)
+  return f.isAbsolute() ? f : new File(base, spec)
+}
+
+def sirenNativeLibFile = resolvePath(
+  sirenRepoRoot,
+  sirenNativeLibSpec,
+  new File(sirenRepoRoot, "build/android/arm64-v8a/libsiren.so"),
+)
+def sirenDspLibFile = resolvePath(
+  sirenRepoRoot,
+  sirenDspLibSpec,
+  new File(sirenRepoRoot, "build/hexagon/libsiren-htp-v75.so"),
+)
+def sirenHostLibFile = resolvePath(
+  sirenRepoRoot,
+  sirenHostLibSpec,
+  new File(sirenRepoRoot, "target/debug/libsiren.so"),
+)
+
+abstract class StageSirenAttributionTask extends DefaultTask {
+  @InputFile abstract RegularFileProperty getLicenseFile()
+  @InputFile abstract RegularFileProperty getNoticeFile()
+  @InputFile abstract RegularFileProperty getLicensesMdFile()
+  @OutputDirectory abstract DirectoryProperty getOutputDir()
+
+  @TaskAction
+  void stage() {
+    def outRoot = outputDir.get().asFile
+    if (outRoot.exists()) {
+      outRoot.deleteDir()
+    }
+    def metaDir = new File(outRoot, "META-INF/siren")
+    metaDir.mkdirs()
+    [licenseFile, noticeFile, licensesMdFile].each { prop ->
+      def src = prop.get().asFile
+      if (!src.isFile()) {
+        throw new GradleException("siren: missing attribution file ${src.absolutePath}")
+      }
+      Files.copy(src.toPath(), new File(metaDir, src.name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+  }
+}
+
+abstract class StageSirenJniLibsTask extends DefaultTask {
+  @Input abstract Property<String> getNativeLibPath()
+  @InputFiles @PathSensitive(PathSensitivity.RELATIVE) abstract ConfigurableFileCollection getSourceFiles()
+  @OutputDirectory abstract DirectoryProperty getOutputDir()
+
+  @TaskAction
+  void stage() {
+    def src = new File(nativeLibPath.get())
+    if (!src.isFile()) {
+      throw new GradleException(
+        "siren: arm64-v8a libsiren.so not found at ${src.absolutePath}. " +
+        "Build it first with scripts/build-android.sh or pass -PsirenNativeLib=<path>."
+      )
+    }
+    def outRoot = outputDir.get().asFile
+    if (outRoot.exists()) {
+      outRoot.deleteDir()
+    }
+    def abiDir = new File(outRoot, "arm64-v8a")
+    abiDir.mkdirs()
+    Files.copy(src.toPath(), new File(abiDir, "libsiren.so").toPath(), StandardCopyOption.REPLACE_EXISTING)
+  }
+}
+
+abstract class StageSirenDspAssetTask extends DefaultTask {
+  @Input abstract Property<String> getDspLibPath()
+  @InputFiles @PathSensitive(PathSensitivity.RELATIVE) abstract ConfigurableFileCollection getSourceFiles()
+  @OutputDirectory abstract DirectoryProperty getOutputDir()
+
+  static String sha256(File file) {
+    def md = MessageDigest.getInstance("SHA-256")
+    file.withInputStream { input ->
+      byte[] buf = new byte[65536]
+      int n
+      while ((n = input.read(buf)) > 0) {
+        md.update(buf, 0, n)
+      }
+    }
+    md.digest().collect { String.format("%02x", it) }.join()
+  }
+
+  @TaskAction
+  void stage() {
+    def src = new File(dspLibPath.get())
+    if (!src.isFile()) {
+      throw new GradleException(
+        "siren: Hexagon DSP library not found at ${src.absolutePath}. " +
+        "Build it first with scripts/build-hexagon.sh, pass -PsirenDspLib=<path>, or pass -PsirenHexagon=false."
+      )
+    }
+    def hash = sha256(src)
+    def outRoot = outputDir.get().asFile
+    if (outRoot.exists()) {
+      outRoot.deleteDir()
+    }
+    def dspDir = new File(outRoot, "siren/dsp")
+    dspDir.mkdirs()
+    Files.copy(src.toPath(), new File(dspDir, "libsiren-htp-v75.so").toPath(), StandardCopyOption.REPLACE_EXISTING)
+    new File(dspDir, "libsiren-htp-v75.so.sha256").text = hash + "\n"
+  }
+}
+
+android {
+  namespace 'dev.azaeldrm.siren'
+  compileSdk (rootProject.findProperty('compileSdkVersion')?.toString()?.toInteger() ?: 36)
+
+  defaultConfig {
+    minSdk 31
+    consumerProguardFiles 'consumer-rules.pro'
+    ndk {
+      abiFilters 'arm64-v8a'
+    }
+  }
+
+  compileOptions {
+    sourceCompatibility JavaVersion.VERSION_17
+    targetCompatibility JavaVersion.VERSION_17
+  }
+
+  testOptions {
+    unitTests {
+      returnDefaultValues = true
+      all { testTask ->
+        testTask.inputs.files(sirenHostLibFile)
+        testTask.systemProperty("siren.native.library", sirenHostLibFile.absolutePath)
+        testTask.testLogging {
+          events "passed", "skipped", "failed"
+          showStandardStreams = false
+          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        }
+      }
+    }
+  }
+
+  publishing {
+    singleVariant('release') {
+      withSourcesJar()
+    }
+  }
+}
+
+androidComponents {
+  onVariants(selector().all()) { variant ->
+    def suffix = variant.name.substring(0, 1).toUpperCase(Locale.ROOT) + variant.name.substring(1)
+
+    def attrTask = tasks.register("stageSirenAttribution${suffix}", StageSirenAttributionTask) { task ->
+      task.licenseFile.set(new File(sirenRepoRoot, "LICENSE"))
+      task.noticeFile.set(new File(sirenRepoRoot, "NOTICE"))
+      task.licensesMdFile.set(new File(sirenRepoRoot, "LICENSES.md"))
+    }
+    variant.sources.resources.addGeneratedSourceDirectory(attrTask) { it.outputDir }
+    tasks.matching { it.name == "source${suffix}Jar" }.configureEach {
+      from(attrTask.flatMap { it.outputDir })
+    }
+
+    def jniTask = tasks.register("stageSirenJniLibs${suffix}", StageSirenJniLibsTask) { task ->
+      task.nativeLibPath.set(sirenNativeLibFile.absolutePath)
+      if (sirenNativeLibFile.isFile()) {
+        task.sourceFiles.from(sirenNativeLibFile)
+      }
+      task.outputs.upToDateWhen { sirenNativeLibFile.isFile() }
+    }
+    variant.sources.jniLibs.addGeneratedSourceDirectory(jniTask) { it.outputDir }
+
+    if (sirenHexagonEnabled) {
+      def dspTask = tasks.register("stageSirenDspAsset${suffix}", StageSirenDspAssetTask) { task ->
+        task.dspLibPath.set(sirenDspLibFile.absolutePath)
+        if (sirenDspLibFile.isFile()) {
+          task.sourceFiles.from(sirenDspLibFile)
+        }
+        task.outputs.upToDateWhen { sirenDspLibFile.isFile() }
+      }
+      variant.sources.assets.addGeneratedSourceDirectory(dspTask) { it.outputDir }
+    }
+  }
+}
+
+afterEvaluate {
+  publishing {
+    publications {
+      release(MavenPublication) {
+        from components.release
+        groupId = 'dev.azaeldrm.siren'
+        artifactId = 'siren-android'
+        version = project.version.toString()
+
+        pom {
+          name = 'Siren Android'
+          description = 'On-device pure-Rust Android text-to-speech engine.'
+          licenses {
+            license {
+              name = 'MIT License'
+              url = 'https://opensource.org/licenses/MIT'
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+dependencies {
+  testImplementation 'junit:junit:4.13.2'
+}

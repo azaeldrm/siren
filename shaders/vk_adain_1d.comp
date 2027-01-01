@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// Channel-major Adaptive Instance Norm 1D over [channels, t_len] with fused activation:
+//   mode 0: AdaIN + LeakyReLU(leaky_alpha)
+//   mode 1: AdaIN + Snake(alpha_buf[a_f32_off + c])
+//   mode 2: plain AdaIN
+// One workgroup (128 threads) per channel. Shared memory: 512 B.
+
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer XBuf {
+    float x_ct[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer GBBuf {
+    float gb_buf[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer AlphaBuf {
+    float alpha_buf[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer YBuf {
+    float y_ct[];
+};
+
+layout(push_constant) uniform Push {
+    uint channels;
+    uint t_len;
+    uint g_f32_off;
+    uint b_f32_off;
+    uint a_f32_off;
+    uint mode;
+    float eps;
+    float leaky_alpha;
+} pc;
+
+shared float s_buf[128];
+
+void main() {
+    uint c = gl_WorkGroupID.x;
+    if (c >= pc.channels || pc.t_len == 0u) {
+        return;
+    }
+
+    uint lid = gl_LocalInvocationID.x;
+    uint base = c * pc.t_len;
+
+    // Pass 1: channel mean
+    float sum = 0.0;
+    for (uint t = lid; t < pc.t_len; t += 128u) {
+        sum += x_ct[base + t];
+    }
+    s_buf[lid] = sum;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+        if (lid < stride) {
+            s_buf[lid] += s_buf[lid + stride];
+        }
+        barrier();
+    }
+    float mu = s_buf[0] / float(pc.t_len);
+    barrier();
+
+    // Pass 2: channel variance
+    float vsum = 0.0;
+    for (uint t = lid; t < pc.t_len; t += 128u) {
+        float d = x_ct[base + t] - mu;
+        vsum += d * d;
+    }
+    s_buf[lid] = vsum;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+        if (lid < stride) {
+            s_buf[lid] += s_buf[lid + stride];
+        }
+        barrier();
+    }
+    float var = s_buf[0] / float(pc.t_len);
+
+    float scale = (1.0 + gb_buf[pc.g_f32_off + c]) * inversesqrt(var + pc.eps);
+    float bias = gb_buf[pc.b_f32_off + c];
+    float snake_a = (pc.mode == 1u) ? alpha_buf[pc.a_f32_off + c] : 0.0;
+    bool snake_active = (pc.mode == 1u) && (abs(snake_a) >= 1e-12);
+
+    // Pass 3: normalize + affine + activation
+    for (uint t = lid; t < pc.t_len; t += 128u) {
+        float y = (x_ct[base + t] - mu) * scale + bias;
+        if (pc.mode == 0u) {
+            y = y > 0.0 ? y : y * pc.leaky_alpha;
+        } else if (snake_active) {
+            float s = sin(snake_a * y);
+            y = y + (s * s) / snake_a;
+        }
+        y_ct[base + t] = y;
+    }
+}

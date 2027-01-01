@@ -1,0 +1,287 @@
+{
+  "format": 1,
+  "id": "phonon-31m-en",
+  "family": "phonon",
+  "name": "Phonon 31M English",
+  "languages": ["en-US", "en-GB"],
+  "license": "Apache-2.0",
+  "default_voice": "default",
+  "published": true,
+  "files": {
+    "model": {
+      "path": "model.q8.gguf",
+      "size": 64512352,
+      "sha256": "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae"
+    },
+    "tokenizer": {
+      "path": "tokenizer.json",
+      "size": 277967,
+      "sha256": "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936"
+    },
+    "config": {
+      "path": "config.json",
+      "size": 4634,
+      "sha256": "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85"
+    },
+    "voice.default": {
+      "path": "default-voice.safetensors",
+      "size": 256136,
+      "sha256": "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a"
+    },
+    "voice.easton": {
+      "path": "voices/easton.safetensors",
+      "size": 256136,
+      "sha256": "45c582673cb20edb04ddcca2b5a8865ddfb0a82599efadb269021e87d20fbdd4"
+    },
+    "voice.zoey": {
+      "path": "voices/zoey.safetensors",
+      "size": 256136,
+      "sha256": "97c7f8c253413574406ab80dd23f49c3ebb2517163b00a9bf86b9c4cf43e7e23"
+    },
+    "voice.maeve": {
+      "path": "voices/maeve.safetensors",
+      "size": 256136,
+      "sha256": "56494ee67d533ad227ff0dfd0b1c13ff5aa91f1ad6e596e66c2986ba3005e844"
+    },
+    "voice.freya": {
+      "path": "voices/freya.safetensors",
+      "size": 256136,
+      "sha256": "eb3cd47418349e618408c16bea7153988b3ad04b41a6033039dd474a9a4dcd23"
+    },
+    "voice.brooklyn": {
+      "path": "voices/brooklyn.safetensors",
+      "size": 256136,
+      "sha256": "b7bf782fc1bc8b4f6200becee34d2b40f97a11bdcea0d0385e0880a3d70fda8f"
+    },
+    "voice.delia": {
+      "path": "voices/delia.safetensors",
+      "size": 256136,
+      "sha256": "a0c3dcb91b2247eca56536be9ae8e8becc1c807b1136c5fe101552d6a155b24a"
+    },
+    "voice.everly": {
+      "path": "voices/everly.safetensors",
+      "size": 256136,
+      "sha256": "958ea94da14f46dd48c7f64adac11ed2ad2aa45f7ccd165dfebab5272664402e"
+    },
+    "voice.hadley": {
+      "path": "voices/hadley.safetensors",
+      "size": 256136,
+      "sha256": "a879938aa9a2df0a8220bdadef88137929f71e887bd91e7db205bd5fa11661d2"
+    },
+    "voice.harper": {
+      "path": "voices/harper.safetensors",
+      "size": 256136,
+      "sha256": "6b3da6e2d796a20c51af892c482bd6509fb88267a221aff83c870843dee2a123"
+    },
+    "voice.juniper": {
+      "path": "voices/juniper.safetensors",
+      "size": 256136,
+      "sha256": "444378eb06b7c492b86e8fc7d13e4db1a3c0cf3e68891a960bf6f0a41a13ef35"
+    },
+    "voice.marlowe": {
+      "path": "voices/marlowe.safetensors",
+      "size": 256136,
+      "sha256": "f739e8c4c76ee7f92e7c94a82002748c8cd22e99582ac49f7b9b94cd63786e18"
+    },
+    "voice.micah": {
+      "path": "voices/micah.safetensors",
+      "size": 256136,
+      "sha256": "0de1098d1051686a138d068e83ff09deb5053328bc74ec9541a1fdb90bfc24da"
+    },
+    "voice.miles": {
+      "path": "voices/miles.safetensors",
+      "size": 256136,
+      "sha256": "eab20e4f159b48cfbc01b1885804e24f681f80e7a64f909182763a4e3361bee8"
+    },
+    "voice.preston": {
+      "path": "voices/preston.safetensors",
+      "size": 256136,
+      "sha256": "6e04b84d3ae8751b22bca0a4f63936f9cb648f4f2182b2d0788071ea1c0b68a1"
+    },
+    "voice.russell": {
+      "path": "voices/russell.safetensors",
+      "size": 256136,
+      "sha256": "beae9e4030efce0a935fcb0f807dc0784d598bcaa87ad4aacb047436b1eaa411"
+    },
+    "voice.sterling": {
+      "path": "voices/sterling.safetensors",
+      "size": 256136,
+      "sha256": "0447c106505097813fd0101518973934e288341b187adbfb2d0bf9b4c9a0c02e"
+    },
+    "voice.trevor": {
+      "path": "voices/trevor.safetensors",
+      "size": 256136,
+      "sha256": "dc1341c8937af5534e6bbcc5c0fc5e7c10312229b59061228074f93683fe2261"
+    },
+    "voice.alfie": {
+      "path": "voices/alfie.safetensors",
+      "size": 256136,
+      "sha256": "4de75497fff3030168e8aa6dca23ffeb332b1bc8c25d0bf3507ceadac953ae9c"
+    },
+    "voice.bryony": {
+      "path": "voices/bryony.safetensors",
+      "size": 256136,
+      "sha256": "bcc207a73b7885e45b49ab633d3377a10158292e3a7cef9cd6764ad107f1cb9b"
+    },
+    "voice.edwin": {
+      "path": "voices/edwin.safetensors",
+      "size": 256136,
+      "sha256": "ff1d0735b8b45710462b1d1f846da040f970c6eb62c7c2f36dbfb8e5bde74f1e"
+    },
+    "voice.elodie_rose": {
+      "path": "voices/elodie_rose.safetensors",
+      "size": 256136,
+      "sha256": "21eade9d83b2e66b9364e1b6cd999a3a6704c000a71f27f34e05ace5cdfd58bb"
+    },
+    "voice.hugh": {
+      "path": "voices/hugh.safetensors",
+      "size": 256136,
+      "sha256": "3169d74b47a54d1eb15e4c243f56393abe9fe90c7e1c308ecf96ee67618b152a"
+    },
+    "voice.imogen": {
+      "path": "voices/imogen.safetensors",
+      "size": 256136,
+      "sha256": "1980ab3c35fa98a25b5f3b5e643fd852e14ca8a12a4a26b06aaf1abf2a8c68b1"
+    },
+    "voice.lottie": {
+      "path": "voices/lottie.safetensors",
+      "size": 256136,
+      "sha256": "a906ebf17e43fded12b3d6bd077abb2df33bc86eff51c1beeb82e5d416527db3"
+    },
+    "voice.pippa": {
+      "path": "voices/pippa.safetensors",
+      "size": 256136,
+      "sha256": "d41a8f01d6e33450f1ce062d332914da10beee99e585dab531750706f187c48a"
+    },
+    "voice.reuben": {
+      "path": "voices/reuben.safetensors",
+      "size": 256136,
+      "sha256": "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a"
+    },
+    "voice.spencer": {
+      "path": "voices/spencer.safetensors",
+      "size": 256136,
+      "sha256": "cc9ac1107b0ffce282374a19beb7bfa95847724e6b7afbac991b4ae4277d5e6d"
+    },
+    "voice.teddy": {
+      "path": "voices/teddy.safetensors",
+      "size": 256136,
+      "sha256": "baea0ea9506f3237a5ebfc61afb7c72dbd189c5603b199ef42fbb00dbda379e0"
+    },
+    "voice.tilly": {
+      "path": "voices/tilly.safetensors",
+      "size": 256136,
+      "sha256": "1825368996affd46d115dc77a8e3b0b07dbc375e86109f8e3db44897d842c079"
+    },
+    "voice.toby": {
+      "path": "voices/toby.safetensors",
+      "size": 256136,
+      "sha256": "09ab315c7f4b72b4d71e66cb756184cedfb1f14d222d096e115bf95bfe7b29dc"
+    },
+    "voice.azgorath": {
+      "path": "voices/azgorath.safetensors",
+      "size": 256136,
+      "sha256": "83900e020c14946426614c6553c5a138ba6277e1aaa69832223bd0f0f8b73893"
+    },
+    "voice.captain_silas_blackwater": {
+      "path": "voices/captain_silas_blackwater.safetensors",
+      "size": 256136,
+      "sha256": "a09f615b0084980ebc4076d71550bf73ccd8d4df076bbbee4a9beb523a1379d9"
+    },
+    "voice.fairy_godmother": {
+      "path": "voices/fairy_godmother.safetensors",
+      "size": 256136,
+      "sha256": "f390c09f5e279c0f2171995a534b92f5ca5c83443906879da68fc27445f89d89"
+    },
+    "voice.fennick_the_young_elf": {
+      "path": "voices/fennick_the_young_elf.safetensors",
+      "size": 256136,
+      "sha256": "a05944e4c69d61d10d66f689175ba0b081930df2d77b22f04d00ac40d3d69ecb"
+    },
+    "voice.grub_the_ogre": {
+      "path": "voices/grub_the_ogre.safetensors",
+      "size": 256136,
+      "sha256": "b30fa847686ec1eb6be8c5bea4b6a5c5076ea66c3ff053cf98210a155d8aad1e"
+    },
+    "voice.master_aldric": {
+      "path": "voices/master_aldric.safetensors",
+      "size": 256136,
+      "sha256": "a83430cc022b85c83753f859f9e44f406651646dab994fced8ef7a9a88005971"
+    },
+    "voice.morwenna_of_the_deep": {
+      "path": "voices/morwenna_of_the_deep.safetensors",
+      "size": 256136,
+      "sha256": "2ff2db91e70648623df8d42c0dcd7c336b2f14cb4362d602a20f292a4d862154"
+    },
+    "voice.old_mortlake": {
+      "path": "voices/old_mortlake.safetensors",
+      "size": 256136,
+      "sha256": "d3f9429205e5906dcd3c78edaf7c9d5148c7e389e34c82c86f72f154adb5d923"
+    },
+    "voice.sir_bramwell": {
+      "path": "voices/sir_bramwell.safetensors",
+      "size": 256136,
+      "sha256": "b3cea6789aeb58822af16ba08c4e5105d7febb840dcb67b47f426c19d1a8f209"
+    },
+    "voice.the_snow_queen": {
+      "path": "voices/the_snow_queen.safetensors",
+      "size": 256136,
+      "sha256": "bc8a8fcb95bb4f32d2d4376aa69d81b186b3ba2f8e9b6cb6a403b2b194590e85"
+    },
+    "voice.the_thing_under_the_stairs": {
+      "path": "voices/the_thing_under_the_stairs.safetensors",
+      "size": 256136,
+      "sha256": "bfa37bac98aefbb9de80f792c47d01a0f9e3b94e73776169040c249c8b722759"
+    },
+    "voice.vyrmathrax_the_ancient": {
+      "path": "voices/vyrmathrax_the_ancient.safetensors",
+      "size": 256136,
+      "sha256": "63ab4b15427844a804480a1603774262e8903dee33cb279e2749860dbfaedd10"
+    }
+  },
+  "voices": [
+    { "id": "default", "name": "Default", "language": "en-US", "file": "voice.default" },
+    { "id": "easton", "name": "Easton", "language": "en-US", "file": "voice.easton" },
+    { "id": "zoey", "name": "Zoey", "language": "en-US", "file": "voice.zoey" },
+    { "id": "maeve", "name": "Maeve", "language": "en-GB", "file": "voice.maeve" },
+    { "id": "freya", "name": "Freya", "language": "en-GB", "file": "voice.freya" },
+    { "id": "brooklyn", "name": "Brooklyn", "language": "en-US", "file": "voice.brooklyn" },
+    { "id": "delia", "name": "Delia", "language": "en-US", "file": "voice.delia" },
+    { "id": "everly", "name": "Everly", "language": "en-US", "file": "voice.everly" },
+    { "id": "hadley", "name": "Hadley", "language": "en-US", "file": "voice.hadley" },
+    { "id": "harper", "name": "Harper", "language": "en-US", "file": "voice.harper" },
+    { "id": "juniper", "name": "Juniper", "language": "en-US", "file": "voice.juniper" },
+    { "id": "marlowe", "name": "Marlowe", "language": "en-US", "file": "voice.marlowe" },
+    { "id": "micah", "name": "Micah", "language": "en-US", "file": "voice.micah" },
+    { "id": "miles", "name": "Miles", "language": "en-US", "file": "voice.miles" },
+    { "id": "preston", "name": "Preston", "language": "en-US", "file": "voice.preston" },
+    { "id": "russell", "name": "Russell", "language": "en-US", "file": "voice.russell" },
+    { "id": "sterling", "name": "Sterling", "language": "en-US", "file": "voice.sterling" },
+    { "id": "trevor", "name": "Trevor", "language": "en-US", "file": "voice.trevor" },
+    { "id": "alfie", "name": "Alfie", "language": "en-GB", "file": "voice.alfie" },
+    { "id": "bryony", "name": "Bryony", "language": "en-GB", "file": "voice.bryony" },
+    { "id": "edwin", "name": "Edwin", "language": "en-GB", "file": "voice.edwin" },
+    { "id": "elodie_rose", "name": "Elodie-Rose", "language": "en-GB", "file": "voice.elodie_rose" },
+    { "id": "hugh", "name": "Hugh", "language": "en-GB", "file": "voice.hugh" },
+    { "id": "imogen", "name": "Imogen", "language": "en-GB", "file": "voice.imogen" },
+    { "id": "lottie", "name": "Lottie", "language": "en-GB", "file": "voice.lottie" },
+    { "id": "pippa", "name": "Pippa", "language": "en-GB", "file": "voice.pippa" },
+    { "id": "reuben", "name": "Reuben", "language": "en-GB", "file": "voice.reuben" },
+    { "id": "spencer", "name": "Spencer", "language": "en-GB", "file": "voice.spencer" },
+    { "id": "teddy", "name": "Teddy", "language": "en-GB", "file": "voice.teddy" },
+    { "id": "tilly", "name": "Tilly", "language": "en-GB", "file": "voice.tilly" },
+    { "id": "toby", "name": "Toby", "language": "en-GB", "file": "voice.toby" },
+    { "id": "azgorath", "name": "Azgorath", "language": "en", "file": "voice.azgorath" },
+    { "id": "captain_silas_blackwater", "name": "Captain Silas Blackwater", "language": "en", "file": "voice.captain_silas_blackwater" },
+    { "id": "fairy_godmother", "name": "Fairy Godmother", "language": "en", "file": "voice.fairy_godmother" },
+    { "id": "fennick_the_young_elf", "name": "Fennick the Young Elf", "language": "en", "file": "voice.fennick_the_young_elf" },
+    { "id": "grub_the_ogre", "name": "Grub the Ogre", "language": "en", "file": "voice.grub_the_ogre" },
+    { "id": "master_aldric", "name": "Master Aldric", "language": "en", "file": "voice.master_aldric" },
+    { "id": "morwenna_of_the_deep", "name": "Morwenna of the Deep", "language": "en", "file": "voice.morwenna_of_the_deep" },
+    { "id": "old_mortlake", "name": "Old Mortlake", "language": "en", "file": "voice.old_mortlake" },
+    { "id": "sir_bramwell", "name": "Sir Bramwell", "language": "en", "file": "voice.sir_bramwell" },
+    { "id": "the_snow_queen", "name": "The Snow Queen", "language": "en", "file": "voice.the_snow_queen" },
+    { "id": "the_thing_under_the_stairs", "name": "The Thing Under the Stairs", "language": "en", "file": "voice.the_thing_under_the_stairs" },
+    { "id": "vyrmathrax_the_ancient", "name": "Vyrmathrax the Ancient", "language": "en", "file": "voice.vyrmathrax_the_ancient" }
+  ]
+}

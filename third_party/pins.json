@@ -1,0 +1,43 @@
+{
+  "format": 1,
+  "toolchain": {
+    "rust_tested": "1.100.1",
+    "android_ndk": "27.1.12297006",
+    "android_api": 31,
+    "android_abi": "arm64-v8a",
+    "gradle": "9.4.1",
+    "gradle_bin_sha256": "2ab2958f2a1e51120c326cad6f385153bb11ee93b3c216c5fccebfdfbb7ec6cb",
+    "gradle_wrapper_jar_sha256": "55243ef57851f12b070ad14f7f5bb8302daceeebc5bce5ece5fa6edb23e1145c",
+    "agp": "9.2.1"
+  },
+  "pins": {
+    "llvm_hexagon": {
+      "name": "llvm/llvm-project (Hexagon target)",
+      "commit": "a3d24e4a4eb6066c4f3cb0cab31c452994c1c635",
+      "url": "https://github.com/llvm/llvm-project.git",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "use": "External Hexagon LLVM toolchain compiling libsiren-htp-v75.so"
+    },
+    "phonemis_data": {
+      "name": "Phonemis (data only)",
+      "version": "0.4.0",
+      "commit": "5ec260e33127de044bda7147f52cea27a7e2e491",
+      "url": "https://codeload.github.com/software-mansion-labs/Phonemis/tar.gz/5ec260e33127de044bda7147f52cea27a7e2e491",
+      "sha256": "ff1d5a0467ec65dbffe771692d5089319461418a2c7e558677eb8daea0c94575",
+      "license": "MIT",
+      "use": "English and Spanish G2P data (used without tagger.json)"
+    }
+  },
+  "dev_tools": {
+    "shellcheck": {
+      "name": "ShellCheck",
+      "version": "0.11.0",
+      "url": "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz",
+      "sha256": "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198",
+      "license": "GPL-3.0-or-later",
+      "scope": "dev-linter-only",
+      "shipped": false,
+      "use": "Host-only shell script linter fetched into .toolchain/ (never linked, bundled, or shipped)"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+    global:
+        siren_*;
+        Java_*;
+    local:
+        *;
+};

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// Row-wise LayerNorm with optional fused residual add and LeakyReLU epilogue.
+// One workgroup (128 threads) per row. Shared memory: 512 B.
+
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer XBuf {
+    float x_buf[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer ResBuf {
+    float res_buf[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer WBBuf {
+    float wb_buf[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer YBuf {
+    float y_buf[];
+};
+
+layout(push_constant) uniform Push {
+    uint rows;
+    uint cols;
+    uint w_f32_off;
+    uint b_f32_off;
+    uint flags;
+    float eps;
+    float alpha;
+} pc;
+
+shared float s_buf[128];
+
+void main() {
+    uint r = gl_WorkGroupID.x;
+    if (r >= pc.rows || pc.cols == 0u) {
+        return;
+    }
+
+    uint lid = gl_LocalInvocationID.x;
+    uint base = r * pc.cols;
+    bool add_res = (pc.flags & 1u) != 0u;
+    bool leaky = (pc.flags & 2u) != 0u;
+    bool has_w = (pc.flags & 4u) != 0u;
+    bool has_b = (pc.flags & 8u) != 0u;
+
+    // Pass 1: mean
+    float sum = 0.0;
+    for (uint c = lid; c < pc.cols; c += 128u) {
+        float v = x_buf[base + c];
+        if (add_res) {
+            v += res_buf[base + c];
+        }
+        sum += v;
+    }
+    s_buf[lid] = sum;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+        if (lid < stride) {
+            s_buf[lid] += s_buf[lid + stride];
+        }
+        barrier();
+    }
+    float mean = s_buf[0] / float(pc.cols);
+    barrier();
+
+    // Pass 2: variance
+    float vsum = 0.0;
+    for (uint c = lid; c < pc.cols; c += 128u) {
+        float v = x_buf[base + c];
+        if (add_res) {
+            v += res_buf[base + c];
+        }
+        float d = v - mean;
+        vsum += d * d;
+    }
+    s_buf[lid] = vsum;
+    barrier();
+    for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+        if (lid < stride) {
+            s_buf[lid] += s_buf[lid + stride];
+        }
+        barrier();
+    }
+    float inv_std = inversesqrt(s_buf[0] / float(pc.cols) + pc.eps);
+
+    // Pass 3: normalize + affine + optional LeakyReLU
+    for (uint c = lid; c < pc.cols; c += 128u) {
+        float v = x_buf[base + c];
+        if (add_res) {
+            v += res_buf[base + c];
+        }
+        float y = (v - mean) * inv_std;
+        if (has_w) {
+            y *= wb_buf[pc.w_f32_off + c];
+        }
+        if (has_b) {
+            y += wb_buf[pc.b_f32_off + c];
+        }
+        if (leaky) {
+            y = y > 0.0 ? y : y * pc.alpha;
+        }
+        y_buf[base + c] = y;
+    }
+}

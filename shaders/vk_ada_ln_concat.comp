@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+#version 450
+
+// Exact AdaLayerNorm + style concat over [n_tok, dim] -> [n_tok, dim + style_dim].
+//   flags == 0: pure concat (out[t, 0..dim] = y[t, 0..dim], out[t, dim..dim+style_dim] = style[0..style_dim])
+//   flags == 1: AdaLayerNorm + style concat using pure-FP32 double-single (hi+lo, ~48-bit)
+//               arithmetic so results match CPU f64-accumulated ada_layer_norm_f32 bit-for-bit
+//               without requiring shaderFloat64 on mobile GPUs.
+// One thread per token t (WG_X = 64).
+
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer YBuf {
+    float y_buf[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer GBBuf {
+    float gb_buf[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer StyleBuf {
+    float style_buf[];
+};
+
+layout(std430, set = 0, binding = 3) writeonly buffer OutBuf {
+    float out_buf[];
+};
+
+layout(push_constant) uniform Push {
+    uint n_tok;
+    uint dim;
+    uint style_dim;
+    uint gb_f32_off;
+    uint style_f32_off;
+    float eps;
+    uint flags;
+} pc;
+
+// Error-free TwoSum: returns (s, e) with a + b == s + e exactly.
+vec2 two_sum(float a, float b) {
+    precise float s = a + b;
+    precise float v = s - a;
+    precise float e = (a - (s - v)) + (b - v);
+    return vec2(s, e);
+}
+
+vec2 quick_two_sum(float a, float b) {
+    precise float s = a + b;
+    precise float e = b - (s - a);
+    return vec2(s, e);
+}
+
+// Veltkamp split (24-bit -> 12+12) + Dekker TwoProd (works without FMA).
+vec2 split_f32(float a) {
+    precise float c = 4097.0 * a; // 2^12 + 1
+    precise float hi = c - (c - a);
+    precise float lo = a - hi;
+    return vec2(hi, lo);
+}
+
+vec2 two_prod(float a, float b) {
+    precise float p = a * b;
+    vec2 sa = split_f32(a);
+    vec2 sb = split_f32(b);
+    precise float err = ((sa.x * sb.x - p) + sa.x * sb.y + sa.y * sb.x) + sa.y * sb.y;
+    return vec2(p, err);
+}
+
+vec2 ds_add(vec2 a, vec2 b) {
+    vec2 s = two_sum(a.x, b.x);
+    vec2 t = two_sum(a.y, b.y);
+    s.y += t.x;
+    s = quick_two_sum(s.x, s.y);
+    s.y += t.y;
+    return quick_two_sum(s.x, s.y);
+}
+
+vec2 ds_sub(vec2 a, vec2 b) {
+    return ds_add(a, vec2(-b.x, -b.y));
+}
+
+vec2 ds_mul(vec2 a, vec2 b) {
+    vec2 p = two_prod(a.x, b.x);
+    p.y += a.x * b.y + a.y * b.x;
+    return quick_two_sum(p.x, p.y);
+}
+
+vec2 ds_div(vec2 a, vec2 b) {
+    precise float q1 = a.x / b.x;
+    vec2 r = ds_sub(a, ds_mul(b, vec2(q1, 0.0)));
+    precise float q2 = r.x / b.x;
+    r = ds_sub(r, ds_mul(b, vec2(q2, 0.0)));
+    precise float q3 = r.x / b.x;
+    vec2 q = quick_two_sum(q1, q2);
+    return ds_add(q, vec2(q3, 0.0));
+}
+
+vec2 ds_sqrt(vec2 a) {
+    if (a.x <= 0.0) {
+        return vec2(0.0, 0.0);
+    }
+    precise float s0 = sqrt(a.x);
+    vec2 x = vec2(s0, 0.0);
+    // Two Newton steps on x = 0.5 * (x + a / x) give full ~48-bit accuracy.
+    x = ds_mul(ds_add(x, ds_div(a, x)), vec2(0.5, 0.0));
+    x = ds_mul(ds_add(x, ds_div(a, x)), vec2(0.5, 0.0));
+    return x;
+}
+
+void main() {
+    uint t = gl_GlobalInvocationID.x;
+    if (t >= pc.n_tok) {
+        return;
+    }
+
+    uint in_base = t * pc.dim;
+    uint out_base = t * (pc.dim + pc.style_dim);
+
+    if (pc.flags == 0u) {
+        for (uint d = 0u; d < pc.dim; ++d) {
+            out_buf[out_base + d] = y_buf[in_base + d];
+        }
+    } else {
+        vec2 inv_n = ds_div(vec2(1.0, 0.0), vec2(float(pc.dim), 0.0));
+        vec2 sum = vec2(0.0, 0.0);
+        for (uint d = 0u; d < pc.dim; ++d) {
+            sum = ds_add(sum, vec2(y_buf[in_base + d], 0.0));
+        }
+        vec2 mean = ds_mul(sum, inv_n);
+
+        vec2 var_sum = vec2(0.0, 0.0);
+        for (uint d = 0u; d < pc.dim; ++d) {
+            vec2 diff = ds_sub(vec2(y_buf[in_base + d], 0.0), mean);
+            var_sum = ds_add(var_sum, ds_mul(diff, diff));
+        }
+        vec2 var = ds_mul(var_sum, inv_n);
+        vec2 denom = ds_sqrt(ds_add(var, vec2(max(pc.eps, 0.0), 0.0)));
+        vec2 inv_std = (denom.x > 0.0) ? ds_div(vec2(1.0, 0.0), denom) : vec2(0.0, 0.0);
+
+        uint g_base = pc.gb_f32_off;
+        uint b_base = pc.gb_f32_off + pc.dim;
+        for (uint d = 0u; d < pc.dim; ++d) {
+            vec2 x = vec2(y_buf[in_base + d], 0.0);
+            vec2 norm = ds_mul(ds_sub(x, mean), inv_std);
+            vec2 scale = ds_add(vec2(1.0, 0.0), vec2(gb_buf[g_base + d], 0.0));
+            vec2 res = ds_add(ds_mul(norm, scale), vec2(gb_buf[b_base + d], 0.0));
+            out_buf[out_base + d] = res.x + res.y;
+        }
+    }
+
+    for (uint s = 0u; s < pc.style_dim; ++s) {
+        out_buf[out_base + pc.dim + s] = style_buf[pc.style_f32_off + s];
+    }
+}
