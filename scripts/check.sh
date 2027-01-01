@@ -90,7 +90,9 @@ run_shellcheck() {
 run_dsp_rt_test() (
     tmp_dir="$(mktemp -d)"
     trap 'rm -rf "${tmp_dir}"' EXIT
-    cc -O2 -Wall -Wextra -Werror -DSIREN_RT_TEST_PREFIX=rt_test_ -I"${ROOT}/dsp" "${ROOT}/dsp/test_rt.c" -lm -o "${tmp_dir}/test_rt"
+    # Compilers that target FMA by default (x86-64-v3) otherwise fuse the exact error terms in
+    # rt_math.inc, which puts powf 7 ULP off.
+    cc -O2 -ffp-contract=off -Wall -Wextra -Werror -DSIREN_RT_TEST_PREFIX=rt_test_ -I"${ROOT}/dsp" "${ROOT}/dsp/test_rt.c" -lm -o "${tmp_dir}/test_rt"
     "${tmp_dir}/test_rt"
 )
 
